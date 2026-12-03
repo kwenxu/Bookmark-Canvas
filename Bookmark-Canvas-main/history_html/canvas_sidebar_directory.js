@@ -15,6 +15,13 @@
   const POST_RELOAD_LOCATE_KEY = 'bcs:post-reload-locate';
   const PINNED_KEYS_STORAGE_KEY = 'bcs:sidebar:directory_pinned_keys';
   const PINNED_SECTION_OPEN_KEY = 'bcs:sidebar:pinned_section_open';
+  const ROOT_DIRECTORY_CATEGORY_KEYS = new Set([
+    'folder-card-groups',
+    'folder-permanent',
+    'folder-temporary',
+    'folder-blank',
+    'folder-other'
+  ]);
 
   function loadPinnedKeys() {
     try {
@@ -109,13 +116,17 @@
     } catch (_) {}
   }
 
+  function isRootDirectoryCategory(node) {
+    return !!(node && ROOT_DIRECTORY_CATEGORY_KEYS.has(normalizeText(node.key)));
+  }
+
   function canPinNode(node) {
-    return !!(node && node.key && node.target && !node.placeholder);
+    return !!(node && node.key && node.target && !node.placeholder && !isRootDirectoryCategory(node));
   }
 
   function buildAreaSearchScopeForNode(node) {
-    if (!node || node.placeholder || !node.target) return null;
-    const target = node.target;
+    if (!node || node.placeholder || (!node.target && !node.searchTarget)) return null;
+    const target = node.searchTarget || node.target;
     const memberIds = new Set();
     const addTarget = (candidate) => {
       if (!candidate || typeof candidate !== 'object') return;
@@ -171,7 +182,7 @@
     };
     if (Array.isArray(node.children)) node.children.forEach(walk);
     memberIds.delete('');
-    if (!memberIds.size) return null;
+    if (!memberIds.size && !isRootDirectoryCategory(node)) return null;
 
     const kind = normalizeText(target.kind) || 'directory';
     const scope = {
@@ -1154,6 +1165,7 @@
       defaultColor: config.defaultColor || '',
       preview: config.preview || '',
       target: config.target || null,
+      searchTarget: config.searchTarget || null,
       deleteAction: config.deleteAction || null,
       showDeleteControl: config.showDeleteControl === true,
       open: config.open !== false,
@@ -1622,6 +1634,12 @@
           sectionIds: sections.map((s) => normalizeText(s && s.id)).filter(Boolean),
           title: config.title || t('临时栏目', 'Temporary')
         } : null,
+        searchTarget: folderKey === 'folder-temporary' ? {
+          kind: 'folder-cluster',
+          clusterType: 'temp-sections',
+          sectionIds: sections.map((s) => normalizeText(s && s.id)).filter(Boolean),
+          title: config.title || t('临时栏目', 'Temporary')
+        } : null,
         children: [
           makeFolderNode({
             key: splitFolderKey,
@@ -1748,6 +1766,12 @@
         open: config.open !== false,
         count: typeof config.count === 'number' ? config.count : sortedMdNodes.length,
         target: sortedMdNodes.length > 0 ? {
+          kind: 'folder-cluster',
+          clusterType: 'nodes',
+          nodeIds: sortedMdNodes.map((n) => normalizeText(n && n.id)).filter(Boolean),
+          title: config.title || t('空白栏目', 'Blank')
+        } : null,
+        searchTarget: (config.folderKey || 'folder-blank') === 'folder-blank' ? {
           kind: 'folder-cluster',
           clusterType: 'nodes',
           nodeIds: sortedMdNodes.map((n) => normalizeText(n && n.id)).filter(Boolean),
@@ -1918,6 +1942,12 @@
         open: config.open !== false,
         count: edgeList.length,
         target: null,
+        searchTarget: config.folderKey === 'folder-other' ? {
+          kind: 'folder-cluster',
+          clusterType: 'edges',
+          edgeIds: edgeList.map((edge) => normalizeText(edge && edge.id)).filter(Boolean),
+          title: config.title || t('连接线', 'Edges')
+        } : null,
         children: mainChildren
       });
     };
@@ -2542,11 +2572,18 @@
       return applyDirectoryColorControl(cardGroupItems);
     }
 
-    const groupsHaveAny = cardGroupItems.length > 0;
     const groupItems = cardGroupItems
       .sort((a, b) => compareText(a && a.title, b && b.title));
+    if (!groupItems.length) {
+      groupItems.push(makePlaceholderItem(
+        'card-group-empty',
+        '',
+        t('暂无卡片组', 'No card groups'),
+        { icon: 'fas fa-object-group', color: colorTokens.cardGroup, defaultColor: colorTokens.cardGroup }
+      ));
+    }
 
-    const groupsFolder = groupsHaveAny ? makeFolderNode({
+    const groupsFolder = makeFolderNode({
       key: 'folder-card-groups',
       code: '',
       title: t('组', 'Group'),
@@ -2555,20 +2592,24 @@
       color: colorTokens.cardGroup,
       defaultColor: colorTokens.cardGroup,
       open: true,
-      count: cardGroupItems.length,
-      target: {
+      count: cardGroupNodes.length,
+      target: cardGroupNodes.length ? {
+        kind: 'folder-cluster',
+        clusterType: 'nodes',
+        nodeIds: cardGroupNodes.map((n) => normalizeText(n && n.id)).filter(Boolean),
+        title: t('组', 'Group')
+      } : null,
+      searchTarget: {
         kind: 'folder-cluster',
         clusterType: 'nodes',
         nodeIds: cardGroupNodes.map((n) => normalizeText(n && n.id)).filter(Boolean),
         title: t('组', 'Group')
       },
       children: groupItems
-    }) : null;
+    });
 
     const nodes = [];
-    if (groupsFolder) {
-      nodes.push(groupsFolder);
-    }
+    nodes.push(groupsFolder);
     nodes.push(permanentFolder, temporaryFolder, blankFolder, otherFolder);
     return applyDirectoryColorControl(nodes);
   }
@@ -2767,15 +2808,17 @@
     };
   }
 
-  function appendNodeDeleteControl(containerEl, node, areaSearchScope = null) {
-    if (!containerEl || !node) return;
+  function appendNodeDeleteControl(containerEl, node, areaSearchScope = null, options = {}) {
+    if (!containerEl || !node) return null;
 
     const isGroup = node.variant === 'card-group-item' || (node.deleteAction && node.deleteAction.directoryVariant === 'card-group');
     const hasDelete = !!(node.showDeleteControl && node.deleteAction);
     const pinnable = canPinNode(node);
+    const showPinControl = options.showPinControl !== false;
+    const unpinKey = normalizeText(options.unpinKey);
     const resolvedAreaSearchScope = areaSearchScope || buildAreaSearchScopeForNode(node);
 
-    if (!hasDelete && !isGroup && !pinnable && !resolvedAreaSearchScope) return;
+    if (!hasDelete && !isGroup && !(pinnable && showPinControl) && !resolvedAreaSearchScope && !unpinKey) return null;
 
     const deleteWrap = document.createElement('span');
     deleteWrap.className = 'canvas-dir-folder-delete-wrap';
@@ -2784,7 +2827,18 @@
       deleteWrap.classList.add('is-open');
     }
 
-    if (pinnable && !deleteUiOpen) {
+    if (unpinKey) {
+      const unpinBtn = document.createElement('span');
+      unpinBtn.setAttribute('role', 'button');
+      unpinBtn.className = 'canvas-dir-unpin-btn';
+      unpinBtn.dataset.unpinKey = unpinKey;
+      const unpinLabel = t('取消置顶', 'Unpin');
+      unpinBtn.setAttribute('aria-label', unpinLabel);
+      unpinBtn.title = unpinLabel;
+      unpinBtn.dataset.tooltip = unpinLabel;
+      unpinBtn.innerHTML = '<i class="fas fa-ban" aria-hidden="true"></i>';
+      deleteWrap.appendChild(unpinBtn);
+    } else if (pinnable && showPinControl && !deleteUiOpen) {
       const isPinned = isNodeKeyPinned(node.key);
       const pinBtn = document.createElement('span');
       pinBtn.setAttribute('role', 'button');
@@ -2874,7 +2928,7 @@
           confirmBtn.dataset.nodeDeleteKey = node.key;
           confirmBtn.title = labels.confirm;
           confirmBtn.setAttribute('aria-label', labels.confirm);
-          confirmBtn.innerHTML = '<i class="fas fa-check" aria-hidden="true"></i>';
+          confirmBtn.innerHTML = '<i class="fas fa-trash-alt" aria-hidden="true"></i>';
           secondaryWrap.appendChild(confirmBtn);
         }
 
@@ -2892,6 +2946,7 @@
     }
 
     containerEl.appendChild(deleteWrap);
+    return deleteWrap;
   }
 
   function renderNode(node, openFolderKeys, storedStates = null) {
@@ -4385,21 +4440,6 @@
       return;
     }
 
-    const sidebar = document.getElementById('sidebar');
-    if (sidebar && sidebar.classList.contains('mini')) {
-      event.preventDefault();
-      event.stopPropagation();
-      const folder = event.target && event.target.closest ? event.target.closest('.canvas-dir-folder') : null;
-      if (folder) {
-        folder.open = true;
-        try { handleFolderToggle(folder); } catch (_) {}
-      }
-      if (typeof window.setSidebarState === 'function') {
-        window.setSidebarState('expanded', { manual: true });
-      }
-      return;
-    }
-
     const locateBtn = event && event.target && event.target.closest ? event.target.closest('.canvas-dir-folder-locate') : null;
     if (locateBtn) {
       event.preventDefault();
@@ -4529,6 +4569,21 @@
       return;
     }
 
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar && sidebar.classList.contains('mini')) {
+      event.preventDefault();
+      event.stopPropagation();
+      const folder = event.target && event.target.closest ? event.target.closest('.canvas-dir-folder') : null;
+      if (folder) {
+        folder.open = true;
+        try { handleFolderToggle(folder); } catch (_) {}
+      }
+      if (typeof window.setSidebarState === 'function') {
+        window.setSidebarState('expanded', { manual: true });
+      }
+      return;
+    }
+
     if (pendingDeleteUiKey) {
       clearPendingDeleteUi({ refresh: true });
     }
@@ -4597,6 +4652,7 @@
     if (!pendingDeleteUiKey) return;
     const target = event && event.target ? event.target : null;
     if (!target) return;
+    if (miniActionsPopover && miniActionsPopover.contains(target)) return;
 
     const root = document.getElementById(ROOT_ID);
     if (root && typeof root.contains === 'function' && root.contains(target)) return;
@@ -4676,6 +4732,10 @@
             break;
           }
         }
+      }
+      if (node && isRootDirectoryCategory(node)) {
+        hasStaleKeys = true;
+        return;
       }
       if (node && node.target && !node.placeholder) {
         pinnedNodes.push(node);
@@ -4851,18 +4911,11 @@
       }
       item.appendChild(btn);
 
-      const unpinWrap = document.createElement('span');
-      unpinWrap.className = 'canvas-dir-folder-delete-wrap canvas-dir-item-delete-wrap canvas-dir-pinned-unpin-wrap';
-      const unpinBtn = document.createElement('span');
-      unpinBtn.setAttribute('role', 'button');
-      unpinBtn.className = 'canvas-dir-unpin-btn';
-      unpinBtn.dataset.unpinKey = node.key;
-      const unpinLabel = isEn ? 'Unpin' : '取消置顶';
-      unpinBtn.setAttribute('aria-label', unpinLabel);
-      unpinBtn.dataset.tooltip = unpinLabel;
-      unpinBtn.innerHTML = '<i class="fas fa-ban" aria-hidden="true"></i>';
-      unpinWrap.appendChild(unpinBtn);
-      item.appendChild(unpinWrap);
+      const itemActions = appendNodeDeleteControl(item, node, buildAreaSearchScopeForNode(node), {
+        showPinControl: false,
+        unpinKey: node.key
+      });
+      if (itemActions) itemActions.classList.add('canvas-dir-item-delete-wrap');
 
       if (node.target) {
         pinnedTargetMap.set(node.key, node.target);
@@ -4879,6 +4932,9 @@
   function refreshDirectory(options = {}) {
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
+    const miniActionsIdentity = miniActionsPopover && activeMiniActionsTrigger && root.contains(activeMiniActionsTrigger)
+      ? getMiniActionsRestoreIdentity(activeMiniActionsTrigger)
+      : null;
 
     applyDirectoryColorVars(root);
     bindRootEvents(root);
@@ -4923,6 +4979,16 @@
 
     root.appendChild(container);
     updateActiveState(root);
+
+    if (miniActionsIdentity) {
+      const restoredTarget = findMiniActionsRestoreTarget(root, miniActionsIdentity);
+      const restoredInfo = restoredTarget && getMiniActionsTarget(restoredTarget);
+      if (restoredInfo) {
+        showSidebarMiniActionsPopover(restoredInfo);
+      } else {
+        hideSidebarMiniActionsPopover(true);
+      }
+    }
   }
 
   function isCanvasInteractionActiveForDirectory() {
@@ -5969,6 +6035,11 @@
     else if (action === 'rename') {
       const slot = slots[index];
       if (!slot) return;
+
+      const sidebar = document.getElementById('sidebar');
+      if (sidebar && sidebar.classList.contains('mini') && typeof window.setSidebarState === 'function') {
+        window.setSidebarState('expanded', { manual: true });
+      }
       
       const row = btnEl ? btnEl.closest('.anchor-slot-row') : null;
       if (row && row.querySelector('.anchor-slot-rename-input')) {
@@ -7133,6 +7204,11 @@
     else if (action === 'rename') {
       const slot = slots[index];
       if (!slot) return;
+
+      const sidebar = document.getElementById('sidebar');
+      if (sidebar && sidebar.classList.contains('mini') && typeof window.setSidebarState === 'function') {
+        window.setSidebarState('expanded', { manual: true });
+      }
       
       const row = btnEl ? btnEl.closest('.anchor-slot-row') : null;
       if (row && row.querySelector('.anchor-slot-rename-input')) {
@@ -7453,6 +7529,7 @@
     isAnchorReorderDragging = true;
 
     hideSidebarMiniTooltip(true);
+    hideSidebarMiniActionsPopover(true);
 
     const row = anchorDragState.draggedRow;
     row.classList.add('is-dragging');
@@ -7671,6 +7748,7 @@
   }
 
   function renderHistoryPanelActual() {
+    hideSidebarMiniActionsPopover(true);
     const panel = document.getElementById('canvasHistoryPanel');
     if (!panel || panel.style.display === 'none') return;
 
@@ -7690,6 +7768,7 @@
 
     const isEn = isEnglish();
     const isMac = isMacPlatform();
+    const isMiniSidebar = !!(document.getElementById('sidebar') && document.getElementById('sidebar').classList.contains('mini'));
     const isCardFullscreen = isCanvasNodeFullscreenActive();
     const step = getDynamicStep();
 
@@ -7822,7 +7901,7 @@
         const rowTitle = isRemembered ? `${fullSlotTitle} [${isEn ? 'Current' : '当前'}]` : fullSlotTitle;
 
         html += `
-          <div class="anchor-slot-row${isRemembered ? ' active-slot' : ''}" data-index="${index}" title="${rowTitle}" data-mini-tooltip-title="${escapeHtml(displayName)}" data-mini-tooltip-shortcut="${escapeHtml(shortcutHint ? (isEn ? `Shortcut: ${shortcutHint}` : `快捷键：${shortcutHint}`) : '')}" data-mini-tooltip-current="${isRemembered ? 'true' : 'false'}">
+          <div class="anchor-slot-row${isRemembered ? ' active-slot' : ''}" data-index="${index}" title="${rowTitle}"${isMiniSidebar ? ` role="button" tabindex="0" aria-label="${escapeHtml(isEn ? `Locate ${displayName}; press Down for actions` : `定位${displayName}；按向下键打开操作`)}"` : ''} data-mini-tooltip-title="${escapeHtml(displayName)}" data-mini-tooltip-shortcut="${escapeHtml(shortcutHint ? (isEn ? `Shortcut: ${shortcutHint}` : `快捷键：${shortcutHint}`) : '')}" data-mini-tooltip-current="${isRemembered ? 'true' : 'false'}">
             <span class="anchor-slot-shortcut-badge" data-badge-title="${badgeTitle}">${badgeNum}</span>
             <div class="anchor-slot-header">
               <span class="anchor-slot-name" title="${displayName}">${displayName}</span>
@@ -8031,6 +8110,17 @@
         locateAnchorByIndex(index);
       });
       row.addEventListener('pointerdown', handleAnchorRowPointerDown);
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          showSidebarMiniActionsPopover(row);
+          const firstAction = miniActionsPopover && miniActionsPopover.querySelector('button:not(:disabled)');
+          if (firstAction) firstAction.focus();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          row.click();
+        }
+      });
       row.addEventListener('dragstart', (e) => { e.preventDefault(); });
     });
 
@@ -8063,6 +8153,355 @@
   let lastTooltipHideTime = 0;
   const MINI_TOOLTIP_WARM_MS = 300;
   const MINI_TOOLTIP_COLD_DELAY_MS = 100;
+  let miniActionsPopover = null;
+  let activeMiniActionsTrigger = null;
+  let miniActionsHideTimer = null;
+  let miniActionTooltipId = 0;
+
+  function getMiniActionsTarget(target) {
+    const sidebar = document.getElementById('sidebar');
+    if (!sidebar || !sidebar.classList.contains('mini') || !target || !target.closest) return null;
+
+    const anchorRow = target.closest('.sidebar.mini .anchor-slot-row');
+    if (anchorRow) {
+      const actionContainer = anchorRow.querySelector('.anchor-slot-actions');
+      const actions = actionContainer ? Array.from(actionContainer.querySelectorAll(':scope > .anchor-slot-btn')) : [];
+      if (actions.length) {
+        const title = anchorRow.querySelector('.anchor-slot-name');
+        const badge = anchorRow.querySelector('.anchor-slot-shortcut-badge');
+        const titleText = title ? title.textContent.trim() : anchorRow.dataset.miniTooltipTitle || '';
+        const badgeText = badge ? badge.textContent.trim() : '';
+        const tooltipInfo = resolveSidebarMiniTooltipInfo(anchorRow);
+        return {
+          trigger: anchorRow,
+          focusTarget: anchorRow,
+          actions,
+          title: titleText,
+          anchorMeta: {
+            badge: badgeText,
+            isCurrent: !!(tooltipInfo && tooltipInfo.isCurrent),
+            shortcut: tooltipInfo ? tooltipInfo.shortcut : ''
+          },
+          type: 'anchor'
+        };
+      }
+    }
+
+    const directoryRow = target.closest('.sidebar.mini .canvas-dir-folder, .sidebar.mini .canvas-dir-item');
+    if (!directoryRow) return null;
+    const isFolder = directoryRow.classList.contains('canvas-dir-folder');
+    const summary = isFolder ? directoryRow.querySelector(':scope > summary') : null;
+    if (isFolder && (!summary || !summary.contains(target))) return null;
+    const actionWrap = directoryRow.classList.contains('canvas-dir-folder')
+      ? summary.querySelector(':scope > .canvas-dir-folder-delete-wrap')
+      : directoryRow.querySelector(':scope > .canvas-dir-item-delete-wrap');
+    const actionSelector = [
+      '.canvas-dir-pin-btn', '.canvas-dir-unpin-btn', '.canvas-dir-folder-locate',
+      '.canvas-dir-area-search-btn', '.canvas-dir-folder-delete', '.canvas-dir-folder-delete-current',
+      '.canvas-dir-folder-delete-all', '.canvas-dir-folder-delete-confirm', '.canvas-dir-folder-delete-cancel'
+    ].join(',');
+    const actions = actionWrap ? Array.from(actionWrap.querySelectorAll(actionSelector)) : [];
+    actions.push(...Array.from(directoryRow.querySelectorAll(':scope > summary > .canvas-dir-pinned-copy-btn')));
+    if (!actions.length) return null;
+    const focusTarget = directoryRow.querySelector(':scope > summary, :scope > .canvas-dir-item-btn');
+    const titleElement = focusTarget && focusTarget.querySelector('.canvas-dir-title');
+    const title = titleElement
+      ? titleElement.textContent.trim()
+      : normalizeText(focusTarget && (focusTarget.dataset.miniTooltipTitle || focusTarget.getAttribute('title')));
+    return { trigger: directoryRow, focusTarget: focusTarget || directoryRow, actions, title, type: 'directory' };
+  }
+
+  function getMiniActionsRestoreIdentity(trigger) {
+    if (!trigger) return null;
+    if (trigger.classList.contains('canvas-dir-item')) {
+      const button = trigger.querySelector(':scope > .canvas-dir-item-btn');
+      const key = normalizeText(trigger.dataset.pinnedKey || (button && button.dataset.nodeKey));
+      return key ? { kind: 'item', key } : null;
+    }
+    if (trigger.classList.contains('canvas-dir-folder')) {
+      const key = normalizeText(trigger.dataset.nodeKey);
+      return key ? { kind: 'folder', key } : null;
+    }
+    return null;
+  }
+
+  function getMiniActionTooltip(source) {
+    const classes = source && source.classList;
+    if (!classes) return '';
+    if (classes.contains('rename-btn')) return t('重命名', 'Rename');
+    if (classes.contains('search-btn') || classes.contains('canvas-dir-area-search-btn')) return t('局部搜索', 'Search in this area');
+    if (classes.contains('copy-btn') || classes.contains('canvas-dir-pinned-copy-btn')) return t('复制', 'Copy');
+    if (classes.contains('save-btn')) return t('保存当前视野', 'Save current viewport');
+    if (classes.contains('locate-btn') || classes.contains('canvas-dir-folder-locate')) return t('定位', 'Locate');
+    if (classes.contains('canvas-dir-pin-btn')) return t('置顶', 'Pin');
+    if (classes.contains('canvas-dir-unpin-btn')) return t('取消置顶', 'Unpin');
+    if (classes.contains('canvas-dir-folder-delete-current')) return t('仅删除当前', 'Delete current only');
+    if (classes.contains('canvas-dir-folder-delete-all')) return t('删除当前及子级', 'Delete current and children');
+    if (classes.contains('canvas-dir-folder-delete-confirm')) return t('确认删除', 'Confirm deletion');
+    if (classes.contains('canvas-dir-folder-delete-cancel')) return t('取消删除', 'Cancel deletion');
+    if (classes.contains('delete-btn') || classes.contains('canvas-dir-folder-delete')) return t('删除', 'Delete');
+    return source.getAttribute('aria-label') || source.title || '';
+  }
+
+  function findMiniActionsRestoreTarget(root, identity) {
+    if (!root || !identity || !identity.key) return null;
+    if (identity.kind === 'folder') {
+      const folder = Array.from(root.querySelectorAll('.canvas-dir-folder'))
+        .find((candidate) => normalizeText(candidate.dataset.nodeKey) === identity.key);
+      return folder ? folder.querySelector(':scope > summary') : null;
+    }
+    if (identity.kind === 'item') {
+      return Array.from(root.querySelectorAll('.canvas-dir-item'))
+        .find((item) => {
+          const button = item.querySelector(':scope > .canvas-dir-item-btn');
+          return normalizeText(item.dataset.pinnedKey || (button && button.dataset.nodeKey)) === identity.key;
+        }) || null;
+    }
+    return null;
+  }
+
+  function hideSidebarMiniActionsPopover(immediate = false) {
+    if (miniActionsHideTimer) {
+      clearTimeout(miniActionsHideTimer);
+      miniActionsHideTimer = null;
+    }
+    if (miniActionsPopover) {
+      miniActionsPopover.remove();
+      miniActionsPopover = null;
+    }
+    activeMiniActionsTrigger = null;
+    if (immediate) hideSidebarMiniTooltip(true);
+  }
+
+  function positionSidebarMiniActionsPopover(trigger) {
+    if (!miniActionsPopover || !trigger || !trigger.isConnected) return;
+    const rect = trigger.getBoundingClientRect();
+    const sidebar = trigger.closest('.sidebar');
+    const isRightSidebar = !!(sidebar && sidebar.classList.contains('position-right'));
+    const popoverRect = miniActionsPopover.getBoundingClientRect();
+    const gap = 8;
+    const preferredLeft = isRightSidebar ? rect.left - popoverRect.width - gap : rect.right + gap;
+    const alternateLeft = isRightSidebar ? rect.right + gap : rect.left - popoverRect.width - gap;
+    const fitsPreferred = preferredLeft >= 8 && preferredLeft + popoverRect.width <= window.innerWidth - 8;
+    const leftCandidate = fitsPreferred ? preferredLeft : alternateLeft;
+    const left = Math.max(8, Math.min(window.innerWidth - popoverRect.width - 8, leftCandidate));
+    const top = Math.max(8, Math.min(window.innerHeight - popoverRect.height - 8, rect.top + (rect.height - popoverRect.height) / 2));
+    miniActionsPopover.style.left = `${Math.round(left)}px`;
+    miniActionsPopover.style.top = `${Math.round(top)}px`;
+  }
+
+  function showSidebarMiniActionsPopover(target) {
+    const info = target && target.trigger
+      ? target
+      : getMiniActionsTarget(target);
+    if (!info || !info.trigger || !info.actions.length) return;
+    if (activeMiniActionsTrigger === info.trigger && miniActionsPopover) return;
+
+    hideSidebarMiniActionsPopover(true);
+    hideSidebarMiniTooltip(true);
+    const popover = document.createElement('div');
+    popover.className = `sidebar-mini-actions-popover${info.type === 'anchor' ? ' is-anchor-actions' : ' is-directory-actions'}`;
+    popover.setAttribute('role', 'group');
+    popover.setAttribute('aria-label', info.type === 'anchor'
+      ? (isEnglish() ? 'Anchor actions' : '锚点操作')
+      : (isEnglish() ? 'Directory actions' : '目录操作'));
+    if (info.title) {
+      if (info.type === 'anchor') {
+        const titleRow = document.createElement('div');
+        titleRow.className = 'sidebar-mini-actions-title-row';
+        if (info.anchorMeta && info.anchorMeta.badge) {
+          const index = document.createElement('span');
+          index.className = 'sidebar-mini-actions-index';
+          index.textContent = info.anchorMeta.badge;
+          titleRow.appendChild(index);
+        }
+        const title = document.createElement('div');
+        title.className = 'sidebar-mini-actions-title';
+        title.textContent = info.title;
+        titleRow.appendChild(title);
+        if (info.anchorMeta && info.anchorMeta.isCurrent) {
+          const current = document.createElement('span');
+          current.className = 'sidebar-mini-tooltip-badge-current';
+          current.textContent = isEnglish() ? 'Current' : '当前';
+          titleRow.appendChild(current);
+        }
+        popover.appendChild(titleRow);
+        if (info.anchorMeta && info.anchorMeta.shortcut) {
+          const shortcut = document.createElement('div');
+          shortcut.className = 'sidebar-mini-tooltip-sub';
+          const shortcutParts = info.anchorMeta.shortcut.split(/[:：]/);
+          const label = document.createElement('span');
+          label.className = 'sidebar-mini-tooltip-sub-label';
+          label.textContent = shortcutParts.length > 1
+            ? shortcutParts.shift().trim()
+            : (isEnglish() ? 'Shortcut' : '快捷键');
+          const key = document.createElement('kbd');
+          key.className = 'sidebar-mini-tooltip-kbd';
+          key.textContent = shortcutParts.join(':').trim();
+          shortcut.append(label, key);
+          popover.appendChild(shortcut);
+        }
+      } else {
+        const title = document.createElement('div');
+        title.className = 'sidebar-mini-actions-title';
+        title.textContent = info.title;
+        popover.appendChild(title);
+      }
+    }
+    const actionRow = document.createElement('div');
+    actionRow.className = 'sidebar-mini-actions-buttons';
+
+    info.actions.forEach((source) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `${source.className} sidebar-mini-action-button`;
+      button.innerHTML = source.innerHTML;
+      const label = source.getAttribute('aria-label') || source.title || '';
+      if (label) {
+        button.setAttribute('aria-label', label);
+      }
+      const tooltip = getMiniActionTooltip(source);
+      if (tooltip) {
+        const tooltipEl = document.createElement('span');
+        tooltipEl.className = 'sidebar-mini-action-tooltip';
+        tooltipEl.id = `sidebarMiniActionTooltip${++miniActionTooltipId}`;
+        tooltipEl.setAttribute('role', 'tooltip');
+        tooltipEl.textContent = tooltip;
+        button.setAttribute('aria-describedby', tooltipEl.id);
+        button.appendChild(tooltipEl);
+      }
+      button.disabled = !!source.disabled || source.classList.contains('is-disabled');
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!source.isConnected || source.disabled || source.classList.contains('is-disabled')) return;
+        const keepDeleteActionsOpen = source.matches(
+          '.canvas-dir-folder-delete, .canvas-dir-folder-delete-current, .canvas-dir-folder-delete-all, .canvas-dir-folder-delete-confirm, .canvas-dir-folder-delete-cancel'
+        );
+        if (!keepDeleteActionsOpen) hideSidebarMiniActionsPopover(true);
+        source.click();
+      });
+      actionRow.appendChild(button);
+    });
+    popover.appendChild(actionRow);
+
+    document.body.appendChild(popover);
+    miniActionsPopover = popover;
+    activeMiniActionsTrigger = info.trigger;
+    positionSidebarMiniActionsPopover(info.trigger);
+  }
+
+  function scheduleHideSidebarMiniActionsPopover() {
+    if (miniActionsHideTimer) clearTimeout(miniActionsHideTimer);
+    miniActionsHideTimer = setTimeout(() => {
+      miniActionsHideTimer = null;
+      hideSidebarMiniActionsPopover(true);
+    }, 140);
+  }
+
+  function setupSidebarMiniActionsPopover() {
+    if (document.documentElement.dataset.sidebarMiniActionsBound === 'true') return;
+    document.documentElement.dataset.sidebarMiniActionsBound = 'true';
+
+    const syncAnchorFocusTargets = () => {
+      const sidebar = document.getElementById('sidebar');
+      const isMini = !!(sidebar && sidebar.classList.contains('mini'));
+      document.querySelectorAll('#canvasHistoryPanel .anchor-slot-row').forEach((row) => {
+        if (isMini) {
+          row.setAttribute('role', 'button');
+          row.tabIndex = 0;
+          const name = row.querySelector('.anchor-slot-name');
+          const label = name ? name.textContent.trim() : '';
+          row.setAttribute('aria-label', isEnglish()
+            ? `Locate ${label || 'anchor'}; press Down for actions`
+            : `定位${label || '锚点'}；按向下键打开操作`);
+        } else if (row.getAttribute('role') === 'button' && row.tabIndex === 0) {
+          row.removeAttribute('role');
+          row.removeAttribute('tabindex');
+          row.removeAttribute('aria-label');
+        }
+      });
+    };
+    syncAnchorFocusTargets();
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar && typeof MutationObserver !== 'undefined') {
+      const miniModeObserver = new MutationObserver(syncAnchorFocusTargets);
+      miniModeObserver.observe(sidebar, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    document.addEventListener('pointerover', (event) => {
+      if (miniActionsPopover && miniActionsPopover.contains(event.target)) {
+        if (miniActionsHideTimer) clearTimeout(miniActionsHideTimer);
+        miniActionsHideTimer = null;
+        return;
+      }
+      const info = getMiniActionsTarget(event.target);
+      if (info) {
+        if (miniActionsHideTimer) clearTimeout(miniActionsHideTimer);
+        miniActionsHideTimer = null;
+        showSidebarMiniActionsPopover(info);
+      } else if (activeMiniActionsTrigger) {
+        scheduleHideSidebarMiniActionsPopover();
+      }
+    }, true);
+
+    document.addEventListener('pointerout', (event) => {
+      const related = event.relatedTarget;
+      if (!activeMiniActionsTrigger || !related) {
+        scheduleHideSidebarMiniActionsPopover();
+        return;
+      }
+      if (miniActionsPopover && miniActionsPopover.contains(related)) return;
+      const relatedInfo = getMiniActionsTarget(related);
+      if (relatedInfo && relatedInfo.trigger === activeMiniActionsTrigger) return;
+      scheduleHideSidebarMiniActionsPopover();
+    }, true);
+
+    document.addEventListener('focusin', (event) => {
+      if (miniActionsPopover && miniActionsPopover.contains(event.target)) {
+        if (miniActionsHideTimer) clearTimeout(miniActionsHideTimer);
+        miniActionsHideTimer = null;
+        return;
+      }
+      const info = getMiniActionsTarget(event.target);
+      if (info) showSidebarMiniActionsPopover(info);
+    }, true);
+
+    document.addEventListener('focusout', (event) => {
+      const related = event.relatedTarget;
+      if (activeMiniActionsTrigger && related && (activeMiniActionsTrigger.contains(related) || (miniActionsPopover && miniActionsPopover.contains(related)))) return;
+      if (activeMiniActionsTrigger) scheduleHideSidebarMiniActionsPopover();
+    }, true);
+
+    document.addEventListener('keydown', (event) => {
+      if (!miniActionsPopover) return;
+      if (event.key === 'Escape') {
+        const focusTarget = activeMiniActionsTrigger && (activeMiniActionsTrigger.querySelector('.canvas-dir-item-btn, summary') || activeMiniActionsTrigger);
+        hideSidebarMiniActionsPopover(true);
+        if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
+        return;
+      }
+      const actionTrigger = activeMiniActionsTrigger && activeMiniActionsTrigger.querySelector(':scope > summary');
+      const triggerInfo = activeMiniActionsTrigger && getMiniActionsTarget(actionTrigger || activeMiniActionsTrigger);
+      if (event.key === 'ArrowDown' && triggerInfo && (event.target === triggerInfo.focusTarget || triggerInfo.trigger.contains(event.target))) {
+        event.preventDefault();
+        const firstAction = miniActionsPopover.querySelector('button:not(:disabled)');
+        if (firstAction) firstAction.focus();
+      }
+    }, true);
+
+    document.addEventListener('contextmenu', (event) => {
+      const info = getMiniActionsTarget(event.target);
+      if (!info) return;
+      event.preventDefault();
+      showSidebarMiniActionsPopover(info);
+    }, true);
+
+    window.addEventListener('resize', () => {
+      if (activeMiniActionsTrigger) positionSidebarMiniActionsPopover(activeMiniActionsTrigger);
+    });
+    window.addEventListener('scroll', () => hideSidebarMiniActionsPopover(true), true);
+  }
 
   function ensureMiniTooltipElement() {
     if (miniTooltipEl && miniTooltipEl.parentNode) return miniTooltipEl;
@@ -8135,6 +8574,8 @@
 
   function resolveSidebarMiniTooltipInfo(target) {
     if (!target) return null;
+    if ((miniActionsPopover && miniActionsPopover.contains(target))
+      || (activeMiniActionsTrigger && activeMiniActionsTrigger.contains(target))) return null;
     if (isAnchorReorderDragging) return null;
     const isEn = isEnglish();
 
@@ -8468,6 +8909,7 @@
     global.addEventListener('keydown', handleAnchorShortcutKeydown, true);
 
     try { setupSidebarTabs(); } catch (_) {}
+    try { setupSidebarMiniActionsPopover(); } catch (_) {}
     try { setupSidebarMiniTooltip(); } catch (_) {}
 
     // Event-driven: 监听 BCS 及底层的持久化存储变动（跨标签页、跨侧边栏秒级响应）

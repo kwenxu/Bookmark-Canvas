@@ -1635,7 +1635,21 @@ html.side-panel-mode .search-mode-trigger.mode-color-green {
     font-weight: 600;
     pointer-events: auto;
     z-index: 10;
+    box-sizing: border-box;
+    max-width: 72px;
+    overflow: hidden;
+    transition: max-width 0.15s ease;
+}
+
+.search-area-indicator:hover,
+.search-area-indicator:focus-within {
     max-width: min(42vw, 220px);
+    background: linear-gradient(rgba(37, 99, 235, 0.1), rgba(37, 99, 235, 0.1)), var(--bg-primary, #fff);
+}
+
+[data-theme="dark"] .search-area-indicator:hover,
+[data-theme="dark"] .search-area-indicator:focus-within {
+    background: linear-gradient(rgba(96, 165, 250, 0.15), rgba(96, 165, 250, 0.15)), var(--bg-primary, #18191a);
 }
 
 .search-area-indicator-label {
@@ -1665,7 +1679,7 @@ html.side-panel-mode .search-mode-trigger.mode-color-green {
 }
 
 .search-input-wrapper.has-area-search input {
-    padding-right: 164px !important;
+    padding-right: 108px !important;
 }
 
 /* Search Mode Trigger Button (Left - Expanded) */
@@ -4946,6 +4960,11 @@ body.sidebar-resizing * {
     padding-right: 38px;
 }
 
+.canvas-dir-pinned-item:hover>.canvas-dir-item-btn.canvas-dir-item-btn-has-delete,
+.canvas-dir-pinned-item:focus-within>.canvas-dir-item-btn.canvas-dir-item-btn-has-delete {
+    padding-right: 60px;
+}
+
 .canvas-dir-item-delete-wrap {
     position: absolute;
     right: 6px;
@@ -5635,8 +5654,10 @@ body.sidebar-resizing * {
 }
 
 .canvas-dir-pinned-folder > summary:hover .canvas-dir-pinned-copy-btn,
-.canvas-dir-pinned-folder > summary:focus-within .canvas-dir-pinned-copy-btn {
-    opacity: 0.7;
+.canvas-dir-pinned-folder > summary:focus-within .canvas-dir-pinned-copy-btn,
+.canvas-dir-pinned-folder > summary:hover > .canvas-dir-folder-delete-wrap .canvas-dir-area-search-btn,
+.canvas-dir-pinned-folder > summary:focus-within > .canvas-dir-folder-delete-wrap .canvas-dir-area-search-btn {
+    opacity: 1;
     pointer-events: auto;
 }
 
@@ -5712,7 +5733,7 @@ body.sidebar-resizing * {
     display: flex !important;
     flex-direction: column !important;
     align-items: flex-start !important;
-    gap: 6px !important;
+    gap: 3px !important;
     margin: 6px 0 0 0 !important;
     padding: 0 !important;
     border-left: none !important;

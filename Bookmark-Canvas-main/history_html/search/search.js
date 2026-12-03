@@ -3230,6 +3230,12 @@ async function handleSearchInputFocus(e) {
         const q = (input.value || '').trim().toLowerCase();
 
         if (!q) {
+            const areaScope = searchUiState && searchUiState.areaSearchScope;
+            if (areaScope && areaScope.source !== 'fullscreen') {
+                // Area results should appear only after the user enters a query.
+                hideSearchResultsPanel();
+                return;
+            }
             if (shouldShowEmptyQuerySuggestions()) {
                 renderCanvasSearchSuggestions();
                 showSearchResultsPanel();
@@ -11939,8 +11945,10 @@ function triggerAreaSearch(scope, options = {}) {
         }
 
         const q = (searchInput.value || '').trim();
-        if (typeof searchCanvasAndRender === 'function') {
+        if (q && typeof searchCanvasAndRender === 'function') {
             searchCanvasAndRender(q);
+        } else {
+            hideSearchResultsPanel();
         }
     }
 }
