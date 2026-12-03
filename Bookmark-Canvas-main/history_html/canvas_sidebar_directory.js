@@ -2894,7 +2894,7 @@
     containerEl.appendChild(deleteWrap);
   }
 
-  function renderNode(node, openFolderKeys) {
+  function renderNode(node, openFolderKeys, storedStates = null) {
     if (node.type === 'folder') {
       const areaSearchScope = buildAreaSearchScopeForNode(node);
       const details = document.createElement('details');
@@ -2902,11 +2902,11 @@
       details.dataset.nodeKey = node.key;
       if (node.variant) details.dataset.nodeVariant = node.variant;
       let isOpen = false;
-      const storedStates = getFolderOpenStates();
+      const folderStates = storedStates || getFolderOpenStates();
       if (openFolderKeys.has(node.key)) {
         isOpen = true;
-      } else if (storedStates[node.key] !== undefined) {
-        isOpen = storedStates[node.key];
+      } else if (folderStates[node.key] !== undefined) {
+        isOpen = folderStates[node.key];
       } else {
         isOpen = getDefaultFolderOpenState(node);
       }
@@ -2977,7 +2977,7 @@
       if (isOpen) {
         if (Array.isArray(node.children) && node.children.length) {
           node.children.forEach((child) => {
-            childrenWrap.appendChild(renderNode(child, openFolderKeys));
+            childrenWrap.appendChild(renderNode(child, openFolderKeys, folderStates));
           });
         } else {
           const empty = document.createElement('div');
@@ -3192,10 +3192,11 @@
     childrenWrap.innerHTML = '';
     const frag = document.createDocumentFragment();
     const currentOpenKeys = openFolderKeys || collectOpenFolderKeys(details.closest('.canvas-dir-root'));
+    const storedStates = getFolderOpenStates();
 
     if (Array.isArray(node.children) && node.children.length) {
       node.children.forEach((child) => {
-        frag.appendChild(renderNode(child, currentOpenKeys));
+        frag.appendChild(renderNode(child, currentOpenKeys, storedStates));
       });
     } else {
       const empty = document.createElement('div');
@@ -3420,6 +3421,12 @@
   }
 
   function getPermanentMainRectFromState() {
+    const state = getCanvasState();
+    const layoutMain = state && state.permanentLayout && state.permanentLayout.main;
+    if (layoutMain) {
+      const rect = rectFromPermanentCopy(layoutMain);
+      if (rect) return rect;
+    }
     const mainShell = getPermanentMainShell();
     if (mainShell && mainShell.cardState) {
       const x = Number.parseFloat(mainShell.cardState.left);
@@ -4621,6 +4628,7 @@
 
     const openFolderKeys = new Set();
     const previewNodes = buildDirectoryDataForPreview(previewState, options);
+    const storedStates = getFolderOpenStates();
     indexDirectoryNodes(previewNodes, root);
 
     root.innerHTML = '';
@@ -4628,7 +4636,7 @@
     container.className = 'canvas-dir-root';
     container.__directoryNodeDataMap__ = root.__directoryNodeDataMap__;
     previewNodes.forEach((node) => {
-      container.appendChild(renderNode(node, openFolderKeys));
+      container.appendChild(renderNode(node, openFolderKeys, storedStates));
     });
     root.appendChild(container);
   }
@@ -4902,6 +4910,7 @@
     const container = document.createElement('div');
     container.className = 'canvas-dir-root';
     container.__directoryNodeDataMap__ = root.__directoryNodeDataMap__;
+    const storedStates = getFolderOpenStates();
 
     const pinnedSection = buildPinnedSection(root.__directoryNodeDataMap__, openFolderKeys);
     if (pinnedSection) {
@@ -4909,7 +4918,7 @@
     }
 
     nodes.forEach((node) => {
-      container.appendChild(renderNode(node, openFolderKeys));
+      container.appendChild(renderNode(node, openFolderKeys, storedStates));
     });
 
     root.appendChild(container);
@@ -5579,25 +5588,8 @@
     if (!slot) return;
     const isEn = isEnglish();
     try {
-      const workspace = document.getElementById('canvasWorkspace');
-      const fallbackW = (workspace && workspace.clientWidth > 50) ? workspace.clientWidth : (window.innerWidth > 50 ? window.innerWidth : 1920);
-      const fallbackH = (workspace && workspace.clientHeight > 50) ? workspace.clientHeight : (window.innerHeight > 50 ? window.innerHeight : 1080);
-      const viewW = Math.round(Number(slot.viewW) || fallbackW);
-      const viewH = Math.round(Number(slot.viewH) || fallbackH);
-      const z = (Number(slot.zoom) && Number(slot.zoom) > 0) ? Number(slot.zoom) : 1;
-      const worldW = Math.round(viewW / z);
-      const worldH = Math.round(viewH / z);
-
-      // 向下兼容旧版锚点数据（如 v1.0.4 未打标记 coordType === 'world'，存的是物理屏幕平移偏移 panOffsetX/Y）
-      let focalX = Number(slot.x) || 0;
-      let focalY = Number(slot.y) || 0;
-      if (slot.coordType !== 'world') {
-        focalX = (viewW / 2 - focalX) / z;
-        focalY = (viewH / 2 - focalY) / z;
-      }
-
-      const minX = Math.round(focalX - worldW / 2);
-      const minY = Math.round(focalY - worldH / 2);
+      const visibleRange = computeAnchorVisibleRange(slot, getAnchorFallbackViewSize());
+      if (!visibleRange) throw new Error('Invalid anchor viewport');
 
       const slotTitle = slot.name || (isTemp
         ? (isEn ? `Temp Slot ${slotIndex + 1}` : `临时槽位 ${slotIndex + 1}`)
@@ -5612,15 +5604,15 @@
           ? 'Bookmark Canvas anchor camera. "camera" defines focal center and zoom; "visibleRange" defines the 2D world bounding box (top-left minX, minY with width, height) to directly filter visible elements from files with .canvas extension in the project.'
           : '书签画布锚点镜头。camera 为视线中心与缩放倍率；visibleRange 为该镜头在画布上的实际可视地块矩形（左上角 minX, minY 与宽高 width, height），可直接与项目中后缀为 .canvas 的文件中的元素坐标比对以筛选在屏元素。',
         camera: {
-          x: Math.round(focalX),
-          y: Math.round(focalY),
-          zoom: Math.round(z * 100) / 100
+          x: Math.round(visibleRange.focalX),
+          y: Math.round(visibleRange.focalY),
+          zoom: Math.round(visibleRange.zoom * 100) / 100
         },
         visibleRange: {
-          minX: minX,
-          minY: minY,
-          width: worldW,
-          height: worldH
+          minX: visibleRange.minX,
+          minY: visibleRange.minY,
+          width: visibleRange.width,
+          height: visibleRange.height
         },
         timestamp: new Date().toISOString()
       };
@@ -5642,6 +5634,202 @@
       console.error('Failed to prepare anchor payload:', e);
       showSidebarToast(isEn ? 'Failed to extract anchor' : '提取锚点失败', { type: 'error', forceFresh: true });
     }
+  }
+
+  function getAnchorFallbackViewSize() {
+    const workspace = document.getElementById('canvasWorkspace');
+    return {
+      width: (workspace && workspace.clientWidth > 50) ? workspace.clientWidth : (window.innerWidth > 50 ? window.innerWidth : 1920),
+      height: (workspace && workspace.clientHeight > 50) ? workspace.clientHeight : (window.innerHeight > 50 ? window.innerHeight : 1080)
+    };
+  }
+
+  function computeAnchorVisibleRange(slot, fallbackViewSize = {}) {
+    if (!slot || typeof slot !== 'object') return null;
+    const fallbackW = Number(fallbackViewSize && fallbackViewSize.width) || 1920;
+    const fallbackH = Number(fallbackViewSize && fallbackViewSize.height) || 1080;
+    const viewW = Math.round(Number(slot.viewW) || fallbackW);
+    const viewH = Math.round(Number(slot.viewH) || fallbackH);
+    const zoomValue = Number(slot.zoom);
+    const zoom = Number.isFinite(zoomValue) && zoomValue > 0 ? zoomValue : 1;
+    if (!(viewW > 0) || !(viewH > 0)) return null;
+
+    let focalX = Number(slot.x) || 0;
+    let focalY = Number(slot.y) || 0;
+    if (slot.coordType !== 'world') {
+      focalX = (viewW / 2 - focalX) / zoom;
+      focalY = (viewH / 2 - focalY) / zoom;
+    }
+    const width = Math.round(viewW / zoom);
+    const height = Math.round(viewH / zoom);
+    const minX = Math.round(focalX - width / 2);
+    const minY = Math.round(focalY - height / 2);
+    return {
+      minX,
+      minY,
+      width,
+      height,
+      viewW,
+      viewH,
+      x: minX,
+      y: minY,
+      w: width,
+      h: height,
+      focalX,
+      focalY,
+      zoom
+    };
+  }
+
+  function getRectVisibleRatio(rect, viewport) {
+    if (!rect || !viewport || !(rect.w > 0) || !(rect.h > 0)) return 0;
+    const overlapW = Math.max(0, Math.min(rect.x + rect.w, viewport.x + viewport.w) - Math.max(rect.x, viewport.x));
+    const overlapH = Math.max(0, Math.min(rect.y + rect.h, viewport.y + viewport.h) - Math.max(rect.y, viewport.y));
+    const overlapArea = overlapW * overlapH;
+    const referenceArea = Math.min(rect.w * rect.h, viewport.w * viewport.h);
+    return referenceArea > 0 ? overlapArea / referenceArea : 0;
+  }
+
+  function getVisibleEdgeRatio(fromRect, toRect, viewport) {
+    const from = getRectCenter(fromRect);
+    const to = getRectCenter(toRect);
+    if (!from || !to || !viewport) return 0;
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const length = Math.hypot(dx, dy);
+    if (!length) return from.x >= viewport.x && from.x <= viewport.x + viewport.w
+      && from.y >= viewport.y && from.y <= viewport.y + viewport.h ? 1 : 0;
+
+    let start = 0;
+    let end = 1;
+    const clips = [
+      [-dx, from.x - viewport.x],
+      [dx, viewport.x + viewport.w - from.x],
+      [-dy, from.y - viewport.y],
+      [dy, viewport.y + viewport.h - from.y]
+    ];
+    for (const [p, q] of clips) {
+      if (p === 0) {
+        if (q < 0) return 0;
+        continue;
+      }
+      const ratio = q / p;
+      if (p < 0) start = Math.max(start, ratio);
+      else end = Math.min(end, ratio);
+      if (start > end) return 0;
+    }
+    const visibleLength = length * Math.max(0, end - start);
+    const referenceLength = Math.min(length, Math.hypot(viewport.w, viewport.h));
+    return referenceLength > 0 ? visibleLength / referenceLength : 0;
+  }
+
+  function buildAnchorViewportSearchScope(slot, slotIndex, isTemp) {
+    const visibleRange = computeAnchorVisibleRange(slot, getAnchorFallbackViewSize());
+    if (!visibleRange) return null;
+    const state = getCanvasState();
+    if (!state) return null;
+    const memberIds = [];
+    const memberIdSet = new Set();
+    const addMember = (id) => {
+      const value = normalizeText(id);
+      if (!value || memberIdSet.has(value)) return;
+      memberIdSet.add(value);
+      memberIds.push(value);
+    };
+
+    const permanentLayout = state.permanentLayout || {};
+    const mainRect = permanentLayout.main ? rectFromPermanentCopy(permanentLayout.main) : getPermanentMainRectFromState();
+    if (getRectVisibleRatio(mainRect, visibleRange) >= 0.5) addMember('permanentSection');
+    const nodeRectById = new Map();
+    const cacheNodeRect = (id, rect) => {
+      const key = normalizeText(id);
+      if (key) nodeRectById.set(key, rect || null);
+    };
+    cacheNodeRect('permanentSection', mainRect);
+    cacheNodeRect('permanent-section', mainRect);
+    const copiesById = permanentLayout.copiesById && typeof permanentLayout.copiesById === 'object'
+      ? permanentLayout.copiesById
+      : {};
+    Object.entries(copiesById).forEach(([copyId, copy]) => {
+      const rect = rectFromPermanentCopy(copy);
+      cacheNodeRect(copyId, rect);
+      cacheNodeRect(`permanent-section-copy-${copyId}`, rect);
+      if (getRectVisibleRatio(rect, visibleRange) >= 0.5) {
+        addMember(`permanent-section-copy-${copyId}`);
+      }
+    });
+    (Array.isArray(state.tempSections) ? state.tempSections : []).forEach((section) => {
+      const rect = __sidebarRectOf(section);
+      cacheNodeRect(section && section.id, rect);
+      if (getRectVisibleRatio(rect, visibleRange) >= 0.5) addMember(section.id);
+    });
+    (Array.isArray(state.mdNodes) ? state.mdNodes : []).forEach((node) => {
+      const rect = __sidebarRectOf(node);
+      cacheNodeRect(node && node.id, rect);
+      if (getRectVisibleRatio(rect, visibleRange) >= 0.5) addMember(node.id);
+    });
+    const getCachedNodeRect = (nodeId) => {
+      const key = normalizeText(nodeId);
+      if (!key) return null;
+      if (nodeRectById.has(key)) return nodeRectById.get(key);
+      const rect = getCanvasNodeRectFromState(key);
+      nodeRectById.set(key, rect);
+      return rect;
+    };
+    (Array.isArray(state.edges) ? state.edges : []).forEach((edge) => {
+      if (!edge || !edge.id) return;
+      const fromId = edge.fromNode || edge.from || edge.fromId;
+      const toId = edge.toNode || edge.to || edge.toId;
+      if (getVisibleEdgeRatio(getCachedNodeRect(fromId), getCachedNodeRect(toId), visibleRange) >= 0.5) {
+        addMember(edge.id);
+      }
+    });
+
+    const name = String(slot.name || '').trim();
+    const fallbackName = isTemp
+      ? (isEnglish() ? `Temp Slot ${slotIndex + 1}` : `临时槽位 ${slotIndex + 1}`)
+      : (isEnglish() ? `Slot ${slotIndex + 1}` : `槽位 ${slotIndex + 1}`);
+    const label = name || fallbackName;
+    return {
+      kind: 'anchor-viewport',
+      id: `${isTemp ? 'temp' : 'manual'}:${slotIndex}`,
+      label: isEnglish() ? `Anchor: ${label}` : `锚点：${label}`,
+      source: 'anchor-viewport',
+      memberIds,
+      memberIdSet,
+      rectSnapshot: {
+        x: visibleRange.x,
+        y: visibleRange.y,
+        w: visibleRange.w,
+        h: visibleRange.h,
+        viewW: visibleRange.viewW,
+        viewH: visibleRange.viewH,
+        zoom: visibleRange.zoom
+      }
+    };
+  }
+
+  function triggerAnchorViewportSearch(slot, slotIndex, isTemp) {
+    if (!slot || typeof global.triggerAreaSearch !== 'function') return;
+    const scope = buildAnchorViewportSearchScope(slot, slotIndex, isTemp);
+    if (!scope) return;
+    const fullscreenElement = document.querySelector('.canvas-node-maximized');
+    if (fullscreenElement) {
+      const fullscreenId = normalizeText(fullscreenElement.id);
+      const scopeContainsFullscreen = scope.memberIds.some((id) => id === fullscreenId
+        || id === `permanent-section-copy-${fullscreenId}`);
+      if (!scopeContainsFullscreen) {
+        const currentMode = global.searchUiState && global.searchUiState.activeMode;
+        const module = getCanvasModule();
+        if (module && typeof module.toggleElementFullscreen === 'function') {
+          module.toggleElementFullscreen(fullscreenElement);
+          if (currentMode && typeof global.setSearchMode === 'function' && global.searchUiState.activeMode !== currentMode) {
+            global.setSearchMode(currentMode, { source: 'user' });
+          }
+        }
+      }
+    }
+    global.triggerAreaSearch(scope);
   }
 
   async function navigateToViewportFromAnchor(anchor) {
@@ -5774,6 +5962,9 @@
       const slot = slots[index];
       if (!slot) return;
       handleCopyAnchorWorkspace(slot, index, false);
+    }
+    else if (action === 'search') {
+      triggerAnchorViewportSearch(slots[index], index, false);
     }
     else if (action === 'rename') {
       const slot = slots[index];
@@ -6936,6 +7127,9 @@
       if (!slot) return;
       handleCopyAnchorWorkspace(slot, index, true);
     }
+    else if (action === 'search') {
+      triggerAnchorViewportSearch(slots[index], index, true);
+    }
     else if (action === 'rename') {
       const slot = slots[index];
       if (!slot) return;
@@ -7636,6 +7830,9 @@
                 <button class="anchor-slot-btn rename-btn" data-index="${index}" title="${isTempWorkspaceMode ? (isEn ? 'Rename temp slot' : '重命名临时槽位') : (isEn ? 'Rename slot' : '重命名槽位')}">
                   <i class="fas fa-edit"></i>
                 </button>
+                <button type="button" class="anchor-slot-btn search-btn" data-index="${index}" title="${isEn ? 'Search in anchor viewport' : '搜索锚点视野内内容'}" aria-label="${isEn ? 'Search in anchor viewport' : '搜索锚点视野内内容'}">
+                  <i class="fas fa-search"></i>
+                </button>
                 <button class="anchor-slot-btn copy-btn" data-index="${index}" title="${isTempWorkspaceMode ? (isEn ? 'Copy temp slot camera' : '复制临时锚点镜头') : (isEn ? 'Copy slot camera' : '复制锚点镜头')}" aria-label="${isTempWorkspaceMode ? (isEn ? 'Copy temp slot camera' : '复制临时锚点镜头') : (isEn ? 'Copy slot camera' : '复制锚点镜头')}">
                   <i class="fas fa-copy"></i>
                 </button>
@@ -7842,6 +8039,7 @@
       const action = btn.classList.contains('locate-btn') ? 'locate' :
                      btn.classList.contains('save-btn') ? 'save' :
                      btn.classList.contains('rename-btn') ? 'rename' :
+                     btn.classList.contains('search-btn') ? 'search' :
                      btn.classList.contains('copy-btn') ? 'copy' :
                      btn.classList.contains('delete-btn') ? 'delete' : null;
       btn.addEventListener('click', (e) => {

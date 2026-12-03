@@ -11804,6 +11804,7 @@ function isItemInAreaSearchScope(item, scope) {
     // Check if the item is a connection line (edge)
     if (item.type === 'edge') {
         if (memberIdSet.has(item.id)) return true;
+        if (scope.kind === 'anchor-viewport') return false;
         if (memberIdSet.has(item.fromId) || memberIdSet.has(item.toId)) return true;
         // Align connection lines attached to permanent section / copies
         const connectsToPermanent = (nodeId) => {
@@ -11911,7 +11912,10 @@ function triggerAreaSearch(scope, options = {}) {
         memberIds: Array.isArray(scope.memberIds) ? scope.memberIds : [],
         memberIdSet: scope.memberIdSet instanceof Set
             ? scope.memberIdSet
-            : new Set(Array.isArray(scope.memberIds) ? scope.memberIds : [])
+            : new Set(Array.isArray(scope.memberIds) ? scope.memberIds : []),
+        rectSnapshot: scope.rectSnapshot && typeof scope.rectSnapshot === 'object'
+            ? Object.freeze(Object.assign({}, scope.rectSnapshot))
+            : null
     };
     searchUiState.areaSearchScope.hasPermanentMember = searchUiState.areaSearchScope.memberIds.some(id => {
         const value = String(id || '');
@@ -20272,6 +20276,9 @@ function classifyAndApplyAutoSearchModeForQuery(trimmedQuery) {
     if (!trimmedQuery || !searchUiState) {
         return { isTimeSearch: false, isClickSearch: false, isHistorySearch: false };
     }
+    if (searchUiState.areaSearchScope && searchUiState.areaSearchScope.source !== 'fullscreen') {
+        return { isTimeSearch: false, isClickSearch: false, isHistorySearch: false };
+    }
     const hasBrowseDetail = (searchUiState.tagBrowseDetail && searchUiState.tagBrowseDetail.active === true)
         || (searchUiState.noteBrowseDetail && searchUiState.noteBrowseDetail.active === true);
     const isTagBrowseRoot = typeof isTagBrowseRootQuery === 'function' && isTagBrowseRootQuery(trimmedQuery);
@@ -21355,7 +21362,7 @@ function resolveDomainSearchScope(scopeInput = null) {
             hasPermanentMember
         };
     }
-    if (memberIds.length) {
+    if (hasMemberIds && (memberIds.length > 0 || kind === 'anchor-viewport')) {
         return {
             kind: 'members',
             id: String(scope.id || '').trim(),
