@@ -1635,6 +1635,14 @@ html.side-panel-mode .search-mode-trigger.mode-color-green {
     font-weight: 600;
     pointer-events: auto;
     z-index: 10;
+    max-width: min(42vw, 220px);
+}
+
+.search-area-indicator-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 [data-theme="dark"] .search-area-indicator {
@@ -1657,7 +1665,7 @@ html.side-panel-mode .search-mode-trigger.mode-color-green {
 }
 
 .search-input-wrapper.has-area-search input {
-    padding-right: 80px !important;
+    padding-right: 164px !important;
 }
 
 /* Search Mode Trigger Button (Left - Expanded) */
@@ -5096,7 +5104,8 @@ body.sidebar-resizing * {
     padding: 0 2px;
 }
 
-.canvas-dir-folder-locate {
+.canvas-dir-folder-locate,
+.canvas-dir-area-search-btn {
     margin-left: 0;
     width: 14px;
     height: 14px;
@@ -5112,11 +5121,13 @@ body.sidebar-resizing * {
     flex: 0 0 14px;
 }
 
-.canvas-dir-folder-locate i {
+.canvas-dir-folder-locate i,
+.canvas-dir-area-search-btn i {
     font-size: 9px;
 }
 
-.canvas-dir-folder-locate:hover {
+.canvas-dir-folder-locate:hover,
+.canvas-dir-area-search-btn:hover {
     background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
     color: var(--accent-primary);
 }

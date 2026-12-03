@@ -113,6 +113,81 @@
     return !!(node && node.key && node.target && !node.placeholder);
   }
 
+  function buildAreaSearchScopeForNode(node) {
+    if (!node || node.placeholder || !node.target) return null;
+    const target = node.target;
+    const memberIds = new Set();
+    const addTarget = (candidate) => {
+      if (!candidate || typeof candidate !== 'object') return;
+      const kind = normalizeText(candidate.kind);
+      if (kind === 'permanent-main') {
+        memberIds.add('permanentSection');
+        memberIds.add('permanent-section');
+      } else if (kind === 'permanent-copy') {
+        const copyId = normalizeText(candidate.copyId);
+        if (copyId) {
+          memberIds.add(copyId);
+          memberIds.add(`permanent-section-copy-${copyId}`);
+        }
+      } else if (kind === 'temp-section') {
+        const sectionId = normalizeText(candidate.sectionId);
+        if (sectionId) memberIds.add(sectionId);
+      } else if (kind === 'md-node') {
+        const nodeId = normalizeText(candidate.nodeId);
+        if (nodeId) memberIds.add(nodeId);
+      } else if (kind === 'edge') {
+        [candidate.edgeId, candidate.fromNode, candidate.toNode].forEach((id) => {
+          const value = normalizeText(id);
+          if (value) memberIds.add(value);
+        });
+      }
+    };
+
+    addTarget(target);
+    if (target.kind === 'folder-cluster') {
+      (target.sectionIds || []).forEach((id) => memberIds.add(normalizeText(id)));
+      (target.nodeIds || []).forEach((id) => memberIds.add(normalizeText(id)));
+      (target.edgeIds || []).forEach((id) => memberIds.add(normalizeText(id)));
+      (target.copyIds || []).forEach((id) => {
+        const copyId = normalizeText(id);
+        if (copyId) {
+          memberIds.add(copyId);
+          memberIds.add(`permanent-section-copy-${copyId}`);
+        }
+      });
+      if (target.hasPermanentMain) {
+        memberIds.add('permanentSection');
+        memberIds.add('permanent-section');
+      }
+      if (target.clusterType === 'permanent') {
+        memberIds.add('permanentSection');
+        memberIds.add('permanent-section');
+      }
+    }
+    const walk = (child) => {
+      if (!child) return;
+      addTarget(child.target);
+      if (Array.isArray(child.children)) child.children.forEach(walk);
+    };
+    if (Array.isArray(node.children)) node.children.forEach(walk);
+    memberIds.delete('');
+    if (!memberIds.size) return null;
+
+    const kind = normalizeText(target.kind) || 'directory';
+    const scope = {
+      kind,
+      id: target.nodeId || target.sectionId || target.edgeId || node.key,
+      copyId: target.copyId || null,
+      label: normalizeText(node.title),
+      source: 'directory',
+      memberIds: Array.from(memberIds)
+    };
+    if (kind === 'folder-cluster') {
+      scope.id = node.key;
+    }
+    return scope;
+  }
+
   function getFolderOpenStates() {
     try {
       const raw = localStorage.getItem(FOLDER_OPEN_STATES_KEY);
@@ -167,6 +242,7 @@
   let activeNodeKey = '';
   let nodeActionMap = new Map();
   let nodeDeleteActionMap = new Map();
+  let nodeAreaSearchScopeMap = new Map();
   let directoryNodeDataMap = new Map();
   let pinnedTargetMap = new Map();
   let pendingDeleteUiKey = '';
@@ -2691,14 +2767,15 @@
     };
   }
 
-  function appendNodeDeleteControl(containerEl, node) {
+  function appendNodeDeleteControl(containerEl, node, areaSearchScope = null) {
     if (!containerEl || !node) return;
 
     const isGroup = node.variant === 'card-group-item' || (node.deleteAction && node.deleteAction.directoryVariant === 'card-group');
     const hasDelete = !!(node.showDeleteControl && node.deleteAction);
     const pinnable = canPinNode(node);
+    const resolvedAreaSearchScope = areaSearchScope || buildAreaSearchScopeForNode(node);
 
-    if (!hasDelete && !isGroup && !pinnable) return;
+    if (!hasDelete && !isGroup && !pinnable && !resolvedAreaSearchScope) return;
 
     const deleteWrap = document.createElement('span');
     deleteWrap.className = 'canvas-dir-folder-delete-wrap';
@@ -2730,6 +2807,20 @@
       locateBtn.title = t('定位并放大', 'Locate and zoom');
       locateBtn.innerHTML = '<i class="fas fa-search-plus" aria-hidden="true"></i>';
       deleteWrap.appendChild(locateBtn);
+    }
+
+    if (resolvedAreaSearchScope && !deleteUiOpen) {
+      const searchBtn = document.createElement('button');
+      searchBtn.type = 'button';
+      searchBtn.className = 'canvas-dir-area-search-btn';
+      searchBtn.dataset.nodeAreaSearchKey = node.key;
+      const areaTitle = t('在此范围搜索', 'Search in scope');
+      searchBtn.setAttribute('aria-label', areaTitle);
+      searchBtn.title = areaTitle;
+      searchBtn.dataset.tooltip = areaTitle;
+      searchBtn.innerHTML = '<i class="fas fa-search" aria-hidden="true"></i>';
+      deleteWrap.appendChild(searchBtn);
+      nodeAreaSearchScopeMap.set(node.key, resolvedAreaSearchScope);
     }
 
     if (hasDelete) {
@@ -2805,6 +2896,7 @@
 
   function renderNode(node, openFolderKeys) {
     if (node.type === 'folder') {
+      const areaSearchScope = buildAreaSearchScopeForNode(node);
       const details = document.createElement('details');
       details.className = 'canvas-dir-folder';
       details.dataset.nodeKey = node.key;
@@ -2850,7 +2942,7 @@
         nodeActionMap.set(node.key, node.target);
       }
 
-      appendNodeDeleteControl(summary, node);
+      appendNodeDeleteControl(summary, node, areaSearchScope);
 
       if (typeof node.count === 'number') {
         const count = document.createElement('span');
@@ -2941,9 +3033,11 @@
       btn.classList.add('canvas-dir-no-icon');
     }
     btn.appendChild(buildLabelElement(node));
+    const areaSearchScope = buildAreaSearchScopeForNode(node);
     const hasControls = !!(
       (node.showDeleteControl && node.deleteAction) ||
-      canPinNode(node)
+      canPinNode(node) ||
+      areaSearchScope
     );
     if (hasControls) {
       btn.classList.add('canvas-dir-item-btn-has-delete');
@@ -2952,7 +3046,7 @@
     item.appendChild(btn);
 
     if (hasControls) {
-      appendNodeDeleteControl(item, node);
+      appendNodeDeleteControl(item, node, areaSearchScope);
       const maybeDeleteWrap = item.lastElementChild;
       if (maybeDeleteWrap && maybeDeleteWrap.classList && maybeDeleteWrap.classList.contains('canvas-dir-folder-delete-wrap')) {
         maybeDeleteWrap.classList.add('canvas-dir-item-delete-wrap');
@@ -4167,6 +4261,36 @@
   }
 
   function handleRootClick(event) {
+    const areaSearchBtn = event && event.target && event.target.closest
+      ? event.target.closest('.canvas-dir-area-search-btn')
+      : null;
+    if (areaSearchBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      const nodeKey = areaSearchBtn.dataset.nodeAreaSearchKey;
+      const scope = nodeKey ? nodeAreaSearchScopeMap.get(nodeKey) : null;
+      if (scope && typeof global.triggerAreaSearch === 'function') {
+        const fullscreenElement = document.querySelector('.canvas-node-maximized');
+        const fullscreenId = normalizeText(fullscreenElement && fullscreenElement.id);
+        const scopeContainsFullscreen = !!fullscreenId && scope.memberIds.some((id) => {
+          const value = normalizeText(id);
+          return value === fullscreenId || value === `permanent-section-copy-${fullscreenId}`;
+        });
+        if (fullscreenElement && !scopeContainsFullscreen) {
+          const currentMode = global.searchUiState && global.searchUiState.activeMode;
+          const module = getCanvasModule();
+          if (module && typeof module.toggleElementFullscreen === 'function') {
+            module.toggleElementFullscreen(fullscreenElement);
+            if (currentMode && typeof global.setSearchMode === 'function' && global.searchUiState.activeMode !== currentMode) {
+              global.setSearchMode(currentMode, { source: 'user' });
+            }
+          }
+        }
+        global.triggerAreaSearch(scope);
+      }
+      return;
+    }
+
     const unpinBtn = event && event.target && event.target.closest ? event.target.closest('.canvas-dir-unpin-btn') : null;
     if (unpinBtn) {
       event.preventDefault();
@@ -4493,6 +4617,7 @@
     clearAllFolderUnloadTimers(root);
     nodeActionMap = new Map();
     nodeDeleteActionMap = new Map();
+    nodeAreaSearchScopeMap = new Map();
 
     const openFolderKeys = new Set();
     const previewNodes = buildDirectoryDataForPreview(previewState, options);
@@ -4621,6 +4746,29 @@
     label.appendChild(titleEl);
     summary.appendChild(label);
 
+    const pinnedSearchScope = buildAreaSearchScopeForNode({
+      key: 'folder-pinned',
+      title: isEn ? 'Pinned' : '置顶',
+      target: pinnedClusterTarget,
+      children: pinnedNodes
+    });
+    if (pinnedSearchScope) {
+      const actionWrap = document.createElement('span');
+      actionWrap.className = 'canvas-dir-folder-delete-wrap';
+      const searchBtn = document.createElement('button');
+      searchBtn.type = 'button';
+      searchBtn.className = 'canvas-dir-area-search-btn';
+      searchBtn.dataset.nodeAreaSearchKey = 'folder-pinned';
+      const areaTitle = t('在此范围搜索', 'Search in scope');
+      searchBtn.setAttribute('aria-label', areaTitle);
+      searchBtn.title = areaTitle;
+      searchBtn.dataset.tooltip = areaTitle;
+      searchBtn.innerHTML = '<i class="fas fa-search" aria-hidden="true"></i>';
+      actionWrap.appendChild(searchBtn);
+      summary.appendChild(actionWrap);
+      nodeAreaSearchScopeMap.set('folder-pinned', pinnedSearchScope);
+    }
+
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'canvas-dir-pinned-copy-btn';
@@ -4748,6 +4896,7 @@
     clearAllFolderUnloadTimers(root);
     nodeActionMap = new Map();
     nodeDeleteActionMap = new Map();
+    nodeAreaSearchScopeMap = new Map();
     root.innerHTML = '';
 
     const container = document.createElement('div');

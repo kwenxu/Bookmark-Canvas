@@ -11696,8 +11696,11 @@ function syncFullscreenAreaSearchWithActiveMode() {
 
     const modeKey = searchUiState.activeMode;
     let changed = false;
+    const isExplicitAreaScope = searchUiState.areaSearchScope && searchUiState.areaSearchScope.source !== 'fullscreen';
 
-    if (modeKey === 'structure') {
+    if (isExplicitAreaScope) {
+        updateSearchAreaIndicatorUI();
+    } else if (modeKey === 'structure') {
         if (searchUiState.areaSearchScope !== null || !searchUiState.fullscreenAreaSearchDismissed) {
             searchUiState.areaSearchScope = null;
             searchUiState.fullscreenAreaSearchDismissed = true;
@@ -11711,12 +11714,17 @@ function syncFullscreenAreaSearchWithActiveMode() {
             const nextScope = {
                 kind: scopeData.kind,
                 id: scopeData.id || null,
-                memberIds: Array.isArray(scopeData.memberIds) ? scopeData.memberIds : []
+                label: String(scopeData.label || '').trim(),
+                source: 'fullscreen',
+                memberIds: Array.isArray(scopeData.memberIds) ? scopeData.memberIds : [],
+                memberIdSet: new Set(Array.isArray(scopeData.memberIds) ? scopeData.memberIds : [])
             };
             const prevScope = searchUiState.areaSearchScope;
             const scopeChanged = !prevScope
                 || prevScope.kind !== nextScope.kind
                 || String(prevScope.id || '') !== String(nextScope.id || '')
+                || String(prevScope.label || '') !== String(nextScope.label || '')
+                || String(prevScope.source || '') !== nextScope.source
                 || JSON.stringify(prevScope.memberIds || []) !== JSON.stringify(nextScope.memberIds || []);
             if (scopeChanged) {
                 searchUiState.fullscreenAreaSearchDismissed = false;
@@ -11759,17 +11767,25 @@ function syncFullscreenAreaSearchWithActiveMode() {
 
 function isItemInAreaSearchScope(item, scope) {
     if (!scope || !Array.isArray(scope.memberIds)) return true;
-    const memberIds = scope.memberIds;
+    const memberIdSet = scope.memberIdSet instanceof Set
+        ? scope.memberIdSet
+        : (scope.memberIdSet = new Set(scope.memberIds));
+    const hasPermanentMember = typeof scope.hasPermanentMember === 'boolean'
+        ? scope.hasPermanentMember
+        : (scope.hasPermanentMember = scope.memberIds.some(id => {
+            const value = String(id || '');
+            return value === 'permanentSection' || value.startsWith('permanent-section') || value.startsWith('permanentSection');
+        }));
 
     // Check if the item itself is one of the member nodes
     if (item.type === 'temp-section' || item.type === 'permanent-section' || item.type === 'md-node') {
-        if (memberIds.includes(item.id)) return true;
+        if (memberIdSet.has(item.id)) return true;
         // Fix ID discrepancy for permanent sections (main / copies) between canvas/DOM and search indexes
         if (item.type === 'permanent-section' && item.id) {
-            if (item.id === 'permanentSection' && memberIds.includes('permanent-section')) {
+            if (item.id === 'permanentSection' && memberIdSet.has('permanent-section')) {
                 return true;
             }
-            if (memberIds.includes(`permanent-section-copy-${item.id}`)) {
+            if (memberIdSet.has(`permanent-section-copy-${item.id}`)) {
                 return true;
             }
         }
@@ -11779,38 +11795,34 @@ function isItemInAreaSearchScope(item, scope) {
     // Check if the item is a bookmark item
     if (item.type === 'bookmark-item') {
         if (item.source === 'temporary') {
-            return memberIds.includes(item.sectionId);
+            return memberIdSet.has(item.sectionId);
         } else if (item.source === 'permanent') {
-            return memberIds.some(id =>
-                id === 'permanentSection' ||
-                id.startsWith('permanent-section') ||
-                id.startsWith('permanentSection')
-            );
+            return hasPermanentMember;
         }
     }
 
     // Check if the item is a connection line (edge)
     if (item.type === 'edge') {
-        if (memberIds.includes(item.id)) return true;
-        if (memberIds.includes(item.fromId) || memberIds.includes(item.toId)) return true;
+        if (memberIdSet.has(item.id)) return true;
+        if (memberIdSet.has(item.fromId) || memberIdSet.has(item.toId)) return true;
         // Align connection lines attached to permanent section / copies
         const connectsToPermanent = (nodeId) => {
             if (!nodeId) return false;
             if (nodeId === 'permanentSection' || nodeId === 'permanent-section') {
-                return memberIds.includes('permanent-section') || memberIds.includes('permanentSection');
+                return memberIdSet.has('permanent-section') || memberIdSet.has('permanentSection');
             }
             if (nodeId.startsWith('permanent-section-copy-')) {
                 const pureId = nodeId.slice('permanent-section-copy-'.length);
-                return memberIds.includes(nodeId) || memberIds.includes(pureId) || memberIds.includes(`permanent-section-copy-${pureId}`);
+                return memberIdSet.has(nodeId) || memberIdSet.has(pureId) || memberIdSet.has(`permanent-section-copy-${pureId}`);
             }
-            return memberIds.includes(`permanent-section-copy-${nodeId}`) || memberIds.includes(nodeId);
+            return memberIdSet.has(`permanent-section-copy-${nodeId}`) || memberIdSet.has(nodeId);
         };
         return connectsToPermanent(item.fromId) || connectsToPermanent(item.toId);
     }
 
     // Check if it's the group card itself
     if (item.type === 'group') {
-        return item.id === scope.id || memberIds.includes(item.id);
+        return item.id === scope.id || memberIdSet.has(item.id);
     }
 
     return false;
@@ -11893,8 +11905,18 @@ function triggerAreaSearch(scope, options = {}) {
     searchUiState.areaSearchScope = {
         kind: scope.kind,
         id: scope.id || null,
-        memberIds: Array.isArray(scope.memberIds) ? scope.memberIds : []
+        label: String(scope.label || '').trim(),
+        source: String(scope.source || 'trigger'),
+        copyId: scope.copyId || null,
+        memberIds: Array.isArray(scope.memberIds) ? scope.memberIds : [],
+        memberIdSet: scope.memberIdSet instanceof Set
+            ? scope.memberIdSet
+            : new Set(Array.isArray(scope.memberIds) ? scope.memberIds : [])
     };
+    searchUiState.areaSearchScope.hasPermanentMember = searchUiState.areaSearchScope.memberIds.some(id => {
+        const value = String(id || '');
+        return value === 'permanentSection' || value.startsWith('permanent-section') || value.startsWith('permanentSection');
+    });
 
     updateSearchAreaIndicatorUI();
 
@@ -11942,10 +11964,15 @@ function updateSearchAreaIndicatorUI() {
 
     if (searchUiState.areaSearchScope) {
         const isEn = getCurrentLangSafe() === 'en';
-        const labelText = isEn ? 'Area' : '区域';
+        const scopeLabel = String(searchUiState.areaSearchScope.label || '').trim();
+        const shortLabel = scopeLabel.length > 24 ? `${scopeLabel.slice(0, 23)}…` : scopeLabel;
+        const labelText = shortLabel
+            ? `${isEn ? 'Area' : '区域'}: ${shortLabel}`
+            : (isEn ? 'Area' : '区域');
         const labelEl = indicator.querySelector('.search-area-indicator-label');
         if (labelEl) {
             labelEl.textContent = labelText;
+            labelEl.title = scopeLabel;
         }
         indicator.style.display = 'inline-flex';
         inputWrap.classList.add('has-area-search');
@@ -20296,6 +20323,7 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
 
     const trimmedQuery = String(query).trim();
     if (!trimmedQuery) {
+        const hasAreaScope = !!(searchUiState && searchUiState.areaSearchScope);
         searchUiState.query = '';
         searchUiState.bookmarkTypeFilter = null;
         searchUiState.bookmarkTypeUserOverridden = false;
@@ -20307,8 +20335,10 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
         searchUiState.noteBrowseBucketLimits = {};
         searchUiState.focusedHost = null;
         searchUiState.domainRootContext = null;
-        hideSearchResultsPanel();
-        return;
+        if (!hasAreaScope) {
+            hideSearchResultsPanel();
+            return;
+        }
     }
     // 用户直接输入 # / {#} 时，始终回到一级 UI，不记忆上次二级状态和二级筛选选择。
     if (isTagBrowseRootQuery(trimmedQuery) && triggerSource === 'input' && !keepTagBrowseDetail) {
@@ -20552,6 +20582,7 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
         ? searchUiState.noteBrowseDetail
         : null;
     const bookmarkScoringQuery = activeTagBrowseDetail ? '#' : (activeNoteBrowseDetail ? '*' : trimmedQuery);
+    const isEmptyAreaQuery = !trimmedQuery && !!searchUiState.areaSearchScope;
     const scoringQueryContext = (activeTagBrowseDetail || activeNoteBrowseDetail)
         ? createCanvasSearchQueryContext(bookmarkScoringQuery, mode)
         : queryContext;
@@ -20565,7 +20596,9 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
     clearCanvasSearchHighlight();
 
     const scored = [];
-    const fullscreenScope = getActiveFullscreenSearchScopeForFiltering();
+    const fullscreenScope = searchUiState && searchUiState.areaSearchScope && searchUiState.areaSearchScope.source !== 'fullscreen'
+        ? null
+        : getActiveFullscreenSearchScopeForFiltering();
 
     const currentScopeId = fullscreenScope ? `${fullscreenScope.kind}:${fullscreenScope.id}` : '';
     const lastScopeId = searchUiState.lastFullscreenScopeId || '';
@@ -20684,6 +20717,15 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
 
         // 特殊语法过滤
         if (isPermanentQuery && item.type !== 'permanent-section') continue;
+
+        // An explicit area search with an empty input lists every candidate in the
+        // active mode; the area scope and mode partitioning above still apply.
+        if (isEmptyAreaQuery) {
+            const rawScore = 100;
+            const scopeBonus = getCanvasScopePriorityForItem(item, fullscreenScope);
+            scored.push({ item, s: rawScore + scopeBonus, rawScore });
+            continue;
+        }
 
         // Tag mode: skip score machinery (already filtered above). Give a flat score
         // proportional to tag count so items with more tags rank higher.
@@ -21276,22 +21318,52 @@ function resolveDomainSearchScope(scopeInput = null) {
             : getActiveFullscreenSearchScopeForFiltering());
     if (!scope || typeof scope !== 'object') return null;
     const kind = String(scope.kind || '').trim();
+    const hasMemberIds = Array.isArray(scope.memberIds);
+    const memberIds = hasMemberIds ? scope.memberIds : [];
+    const memberScopeKey = hasMemberIds ? `:members:${memberIds.join(',')}` : '';
+    const memberIdSet = scope.memberIdSet instanceof Set ? scope.memberIdSet : new Set(memberIds);
+    const hasPermanentMember = typeof scope.hasPermanentMember === 'boolean'
+        ? scope.hasPermanentMember
+        : memberIds.some(id => {
+            const value = String(id || '');
+            return value === 'permanentSection' || value.startsWith('permanent-section') || value.startsWith('permanentSection');
+        });
     if (kind === 'temp') {
         const id = String(scope.id || '').trim();
         if (!id) return null;
-        return { kind: 'temp', id, key: `temp:${id}`, memberIds: scope.memberIds };
+        return { kind: 'temp', id, key: `temp:${id}${memberScopeKey}`, memberIds: hasMemberIds ? memberIds : null, memberIdSet, hasPermanentMember };
     }
     if (kind === 'permanent') {
         const copyId = String(scope.copyId || '').trim();
-        return { kind: 'permanent', copyId: copyId || null, key: copyId ? `permanent:${copyId}` : 'permanent:main', memberIds: scope.memberIds };
+        return { kind: 'permanent', copyId: copyId || null, key: `${copyId ? `permanent:${copyId}` : 'permanent:main'}${memberScopeKey}`, memberIds: hasMemberIds ? memberIds : null, memberIdSet, hasPermanentMember };
     }
     if (kind === 'blank') {
         const id = String(scope.id || '').trim();
-        return { kind: 'blank', id: id || '', key: id ? `blank:${id}` : 'blank', memberIds: scope.memberIds };
+        return { kind: 'blank', id: id || '', key: `${id ? `blank:${id}` : 'blank'}${memberScopeKey}`, memberIds: hasMemberIds ? memberIds : null, memberIdSet, hasPermanentMember };
     }
     if (kind === 'group') {
         const id = String(scope.id || '').trim();
-        return { kind: 'group', id, key: `group:${id}`, memberIds: scope.memberIds };
+        return { kind: 'group', id, key: `group:${id}${memberScopeKey}`, memberIds: hasMemberIds ? memberIds : null, memberIdSet, hasPermanentMember };
+    }
+    if (kind === 'folder-cluster') {
+        return {
+            kind: 'folder-cluster',
+            id: String(scope.id || '').trim(),
+            key: `folder-cluster:${String(scope.id || '').trim()}${memberScopeKey}`,
+            memberIds,
+            memberIdSet,
+            hasPermanentMember
+        };
+    }
+    if (memberIds.length) {
+        return {
+            kind: 'members',
+            id: String(scope.id || '').trim(),
+            key: `members:${kind}:${String(scope.id || '').trim()}:${memberIds.join(',')}`,
+            memberIds,
+            memberIdSet,
+            hasPermanentMember
+        };
     }
     return null;
 }
@@ -21328,15 +21400,11 @@ function ensureDomainCacheForQuery(query, scopeInput = null) {
 
         if (scope) {
             if (Array.isArray(scope.memberIds)) {
-                const memberIds = scope.memberIds;
+                const memberIdSet = scope.memberIdSet;
                 if (item.source === 'temporary') {
-                    if (!memberIds.includes(item.sectionId)) continue;
+                    if (!memberIdSet.has(item.sectionId)) continue;
                 } else if (item.source === 'permanent') {
-                    if (!memberIds.some(id =>
-                        id === 'permanentSection' ||
-                        id.startsWith('permanent-section') ||
-                        id.startsWith('permanentSection')
-                    )) continue;
+                    if (!scope.hasPermanentMember) continue;
                 } else {
                     continue;
                 }
@@ -27017,9 +27085,8 @@ function renderCanvasSearchResults(results, options = {}) {
         const folderCount = countType('folder');
         try {
             const q = options.query || searchUiState.query || '';
-            const scope = getActiveFullscreenSearchScopeForFiltering();
-            domainResults = buildCanvasDomainDisplayResultsForQuery(q, scope);
-            domainCount = getDomainResultsForQuery(q, scope).length;
+            domainResults = buildCanvasDomainDisplayResultsForQuery(q, null);
+            domainCount = getDomainResultsForQuery(q, null).length;
         } catch (_) { }
 
         bookmarkModeCounts = { bookmarkCount, folderCount, domainCount };

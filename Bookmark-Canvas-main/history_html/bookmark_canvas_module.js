@@ -12654,9 +12654,6 @@ function __ensurePermanentSectionCopyControlsBound() {
             e.stopPropagation();
             const sectionEl = searchBtn.closest('.permanent-bookmark-section') || document.getElementById('permanentSection');
             if (sectionEl) {
-                if (typeof window.setSearchMode === 'function') {
-                    window.setSearchMode('bookmark', { source: 'user' });
-                }
                 const copyId = sectionEl.dataset.permanentSectionCopyId || sectionEl.getAttribute('data-permanent-section-copy-id');
                 const memberIds = ['permanentSection', 'permanent-section'];
                 if (copyId) {
@@ -16737,9 +16734,6 @@ function __renderMdNodeImpl(node, options = {}) {
                 closeMdColorPopover(toolbar);
             }
         } else if (action === 'md-search-scope') {
-            if (typeof window.setSearchMode === 'function') {
-                window.setSearchMode('description', { source: 'user' });
-            }
             if (typeof window.triggerAreaSearch === 'function') {
                 window.triggerAreaSearch({
                     kind: 'blank',
@@ -23371,9 +23365,6 @@ function __renderTempNodeImpl(section, options = {}) {
     searchScopeBtn.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (typeof window.setSearchMode === 'function') {
-            window.setSearchMode('bookmark', { source: 'user' });
-        }
         if (typeof window.triggerAreaSearch === 'function') {
             window.triggerAreaSearch({
                 kind: 'temp',

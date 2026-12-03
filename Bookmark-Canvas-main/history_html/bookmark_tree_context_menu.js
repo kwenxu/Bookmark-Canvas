@@ -21696,9 +21696,6 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
     if (action === 'search-scope') {
         const type = target && target.type;
         if (type === 'permanent' || type === 'permanent-copy') {
-            if (typeof window.setSearchMode === 'function') {
-                window.setSearchMode('bookmark', { source: 'user' });
-            }
             const copyId = target.copyId;
             const memberIds = ['permanentSection', 'permanent-section'];
             if (copyId) {
@@ -21712,9 +21709,6 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
                 });
             }
         } else if (type === 'temporary') {
-            if (typeof window.setSearchMode === 'function') {
-                window.setSearchMode('bookmark', { source: 'user' });
-            }
             if (typeof window.triggerAreaSearch === 'function') {
                 window.triggerAreaSearch({
                     kind: 'temp',
@@ -21723,9 +21717,6 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
                 });
             }
         } else if (type === 'md-node') {
-            if (typeof window.setSearchMode === 'function') {
-                window.setSearchMode('description', { source: 'user' });
-            }
             if (typeof window.triggerAreaSearch === 'function') {
                 window.triggerAreaSearch({
                     kind: 'blank',
