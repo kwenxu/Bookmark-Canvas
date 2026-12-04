@@ -191,6 +191,7 @@
       copyId: target.copyId || null,
       label: normalizeText(node.title),
       source: 'directory',
+      directoryKey: node.key,
       memberIds: Array.from(memberIds)
     };
     if (kind === 'folder-cluster') {
@@ -4701,12 +4702,8 @@
     return typeof window !== 'undefined' && window.__bookmarkCanvasSearchStateReady === true;
   }
 
-  function buildPinnedSection(directoryNodeDataMap, openFolderKeys) {
+  function collectPinnedDirectoryNodes(directoryNodeDataMap) {
     const rawKeys = loadPinnedKeys();
-    if (!rawKeys.length) return null;
-
-    pinnedTargetMap.clear();
-
     const pinnedNodes = [];
     const validKeys = [];
     let hasStaleKeys = false;
@@ -4740,12 +4737,78 @@
       if (node && node.target && !node.placeholder) {
         pinnedNodes.push(node);
         validKeys.push(node.key);
-        pinnedTargetMap.set(node.key, node.target);
       } else {
         hasStaleKeys = true;
       }
     });
 
+    return { pinnedNodes, validKeys, hasStaleKeys };
+  }
+
+  function resolveAreaSearchScope(scope) {
+    const state = getCanvasState();
+    if (!scope || !state) return scope;
+    if (scope.source === 'anchor-viewport' && scope.rectSnapshot) {
+      return Object.assign({}, scope, collectAnchorViewportSearchMembers(scope.rectSnapshot));
+    }
+    if (scope.kind === 'group' && scope.source !== 'directory') {
+      const group = (Array.isArray(state.mdNodes) ? state.mdNodes : []).find((node) => node
+        && node.subtype === 'card-group' && normalizeText(node.id) === normalizeText(scope.id));
+      if (!group) return Object.assign({}, scope, { memberIds: [] });
+      const membership = global.__BCSCardGroup;
+      if (!membership || typeof membership.getRecursiveGeometricMembers !== 'function') return scope;
+      const memberIds = new Set([normalizeText(group.id)]);
+      membership.getRecursiveGeometricMembers(group).forEach((member) => {
+        const id = normalizeText(member && member.data && member.data.id);
+        if (id) memberIds.add(id);
+      });
+      return Object.assign({}, scope, {
+        label: normalizeText(stripInlineMarkdown(stripHtml(group.label || ''))) || scope.label,
+        memberIds: Array.from(memberIds)
+      });
+    }
+    if (scope.source !== 'directory') return scope;
+
+    const nodesByKey = new Map();
+    const walk = (node) => {
+      if (!node || !node.key) return;
+      nodesByKey.set(node.key, node);
+      (node.children || []).forEach(walk);
+    };
+    buildDirectoryData().forEach(walk);
+
+    const directoryKey = scope.directoryKey || scope.id;
+    let node = nodesByKey.get(directoryKey);
+    if (directoryKey === 'folder-pinned') {
+      const { pinnedNodes } = collectPinnedDirectoryNodes(nodesByKey);
+      const memberIds = new Set();
+      pinnedNodes.forEach((pinnedNode) => {
+        const pinnedScope = buildAreaSearchScopeForNode(pinnedNode);
+        if (pinnedScope) pinnedScope.memberIds.forEach((id) => memberIds.add(id));
+      });
+      return Object.assign({}, scope, { memberIds: Array.from(memberIds) });
+    }
+    if (!node && scope.kind !== 'folder-cluster') {
+      node = Array.from(nodesByKey.values()).find((candidate) => {
+        const target = candidate.target;
+        if (!target) return false;
+        if (target.kind !== scope.kind) return false;
+        return scope.copyId ? target.copyId === scope.copyId
+          : (target.nodeId || target.sectionId || target.edgeId || candidate.key) === scope.id;
+      });
+    }
+    const nextScope = buildAreaSearchScopeForNode(node);
+    return Object.assign({}, scope, {
+      label: nextScope ? nextScope.label : scope.label,
+      memberIds: nextScope ? nextScope.memberIds : []
+    });
+  }
+
+  function buildPinnedSection(directoryNodeDataMap, openFolderKeys) {
+    if (!loadPinnedKeys().length) return null;
+    pinnedTargetMap.clear();
+    const { pinnedNodes, validKeys, hasStaleKeys } = collectPinnedDirectoryNodes(directoryNodeDataMap);
+    pinnedNodes.forEach((node) => pinnedTargetMap.set(node.key, node.target));
     if (hasStaleKeys && isCanvasReadyForPruning()) {
       savePinnedKeys(validKeys);
     }
@@ -5792,8 +5855,32 @@
   function buildAnchorViewportSearchScope(slot, slotIndex, isTemp) {
     const visibleRange = computeAnchorVisibleRange(slot, getAnchorFallbackViewSize());
     if (!visibleRange) return null;
+    if (!getCanvasState()) return null;
+    const name = String(slot.name || '').trim();
+    const fallbackName = isTemp
+      ? (isEnglish() ? `Temp Slot ${slotIndex + 1}` : `临时槽位 ${slotIndex + 1}`)
+      : (isEnglish() ? `Slot ${slotIndex + 1}` : `槽位 ${slotIndex + 1}`);
+    const label = name || fallbackName;
+    return {
+      kind: 'anchor-viewport',
+      id: `${isTemp ? 'temp' : 'manual'}:${slotIndex}`,
+      label: isEnglish() ? `Anchor: ${label}` : `锚点：${label}`,
+      source: 'anchor-viewport',
+      ...collectAnchorViewportSearchMembers(visibleRange),
+      rectSnapshot: {
+        x: visibleRange.x,
+        y: visibleRange.y,
+        w: visibleRange.w,
+        h: visibleRange.h,
+        viewW: visibleRange.viewW,
+        viewH: visibleRange.viewH,
+        zoom: visibleRange.zoom
+      }
+    };
+  }
+
+  function collectAnchorViewportSearchMembers(visibleRange) {
     const state = getCanvasState();
-    if (!state) return null;
     const memberIds = [];
     const memberIdSet = new Set();
     const addMember = (id) => {
@@ -5851,28 +5938,7 @@
       }
     });
 
-    const name = String(slot.name || '').trim();
-    const fallbackName = isTemp
-      ? (isEnglish() ? `Temp Slot ${slotIndex + 1}` : `临时槽位 ${slotIndex + 1}`)
-      : (isEnglish() ? `Slot ${slotIndex + 1}` : `槽位 ${slotIndex + 1}`);
-    const label = name || fallbackName;
-    return {
-      kind: 'anchor-viewport',
-      id: `${isTemp ? 'temp' : 'manual'}:${slotIndex}`,
-      label: isEnglish() ? `Anchor: ${label}` : `锚点：${label}`,
-      source: 'anchor-viewport',
-      memberIds,
-      memberIdSet,
-      rectSnapshot: {
-        x: visibleRange.x,
-        y: visibleRange.y,
-        w: visibleRange.w,
-        h: visibleRange.h,
-        viewW: visibleRange.viewW,
-        viewH: visibleRange.viewH,
-        zoom: visibleRange.zoom
-      }
-    };
+    return { memberIds, memberIdSet };
   }
 
   function triggerAnchorViewportSearch(slot, slotIndex, isTemp) {
@@ -9055,6 +9121,7 @@
     isEntityPinned,
     toggleEntityPin,
     findDirectoryNodeByTarget,
+    resolveAreaSearchScope,
     unpinByEntityId,
     unpinAllNonPermanent,
     navigateManualAnchorSlot,

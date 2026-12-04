@@ -11904,29 +11904,40 @@ function getCanvasBookmarkBrowseScopedSource(sourceIndex) {
     };
 }
 
-function triggerAreaSearch(scope, options = {}) {
-    if (!scope) return;
-
-    searchUiState.fullscreenAreaSearchDismissed = false;
-
-    searchUiState.areaSearchScope = {
+function createAreaSearchScope(scope) {
+    const memberIds = Array.isArray(scope.memberIds) ? scope.memberIds.slice() : [];
+    return {
         kind: scope.kind,
         id: scope.id || null,
         label: String(scope.label || '').trim(),
         source: String(scope.source || 'trigger'),
+        directoryKey: scope.directoryKey || null,
         copyId: scope.copyId || null,
-        memberIds: Array.isArray(scope.memberIds) ? scope.memberIds : [],
-        memberIdSet: scope.memberIdSet instanceof Set
-            ? scope.memberIdSet
-            : new Set(Array.isArray(scope.memberIds) ? scope.memberIds : []),
+        memberIds,
+        memberIdSet: new Set(memberIds),
+        hasPermanentMember: memberIds.some(id => {
+            const value = String(id || '');
+            return value === 'permanentSection' || value.startsWith('permanent-section') || value.startsWith('permanentSection');
+        }),
         rectSnapshot: scope.rectSnapshot && typeof scope.rectSnapshot === 'object'
             ? Object.freeze(Object.assign({}, scope.rectSnapshot))
             : null
     };
-    searchUiState.areaSearchScope.hasPermanentMember = searchUiState.areaSearchScope.memberIds.some(id => {
-        const value = String(id || '');
-        return value === 'permanentSection' || value.startsWith('permanent-section') || value.startsWith('permanentSection');
-    });
+}
+
+function refreshAreaSearchScope() {
+    const scope = searchUiState.areaSearchScope;
+    const directory = typeof window !== 'undefined' && window.CanvasSidebarDirectory;
+    if (!scope || !directory || typeof directory.resolveAreaSearchScope !== 'function') return;
+    searchUiState.areaSearchScope = createAreaSearchScope(directory.resolveAreaSearchScope(scope));
+    updateSearchAreaIndicatorUI();
+}
+
+function triggerAreaSearch(scope, options = {}) {
+    if (!scope) return;
+
+    searchUiState.fullscreenAreaSearchDismissed = false;
+    searchUiState.areaSearchScope = createAreaSearchScope(scope);
 
     updateSearchAreaIndicatorUI();
 
@@ -20322,6 +20333,7 @@ let activeSearchRenderDb = null;
 function searchCanvasAndRender(query, options = {}) {
     return (function runSearchCanvasAndRender() {
         try {
+            refreshAreaSearchScope();
             return _searchCanvasAndRenderImpl(query, options);
         } finally {
             activeSearchRenderDb = null;
@@ -21169,7 +21181,16 @@ function getDomainCacheKey() {
     const fingerprint = (typeof lastTreeFingerprint !== 'undefined' && lastTreeFingerprint)
         ? String(lastTreeFingerprint.length)
         : '';
-    return `${version}:${fingerprint}`;
+    // The domain aggregation is built from the search index's bookmark shard, which covers
+    // both permanent-tree bookmarks and canvas temp-section items. The tree version alone
+    // cannot capture canvas-side mutations (add/rename/delete of temp items or sections),
+    // so the index content signature must participate in the cache key, mirroring the
+    // tag/note browse model caches. Otherwise retyping the same query after a canvas edit
+    // would serve stale domain groups (phantom or missing candidates).
+    const indexSignature = (typeof canvasSearchDb !== 'undefined' && canvasSearchDb && canvasSearchDb.signature)
+        ? String(canvasSearchDb.signature)
+        : '';
+    return `${version}:${fingerprint}:${indexSignature}`;
 }
 
 const MULTI_LEVEL_SUFFIXES = new Set([
@@ -21370,7 +21391,7 @@ function resolveDomainSearchScope(scopeInput = null) {
             hasPermanentMember
         };
     }
-    if (hasMemberIds && (memberIds.length > 0 || kind === 'anchor-viewport')) {
+    if (hasMemberIds) {
         return {
             kind: 'members',
             id: String(scope.id || '').trim(),
