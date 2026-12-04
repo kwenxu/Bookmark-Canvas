@@ -5720,7 +5720,93 @@ function escapeMarkdownLinkTitleText(text) {
         .trim();
 }
 
-function extractSearchItemLocationsSummary(entry) {
+function getSearchExportSnapshot() {
+    const directory = typeof window !== 'undefined' && window.CanvasSidebarDirectory;
+    const pinned = directory && typeof directory.getPinnedEntitySnapshot === 'function'
+        ? directory.getPinnedEntitySnapshot() : null;
+    const copies = typeof getPermanentCopyShellsForSearch === 'function' ? getPermanentCopyShellsForSearch() : [];
+    const permanentCopies = copies.filter(copy => copy && copy.copyId).map((copy, index) => {
+        const displayIndex = typeof getPermanentCopySearchDisplayIndex === 'function'
+            ? getPermanentCopySearchDisplayIndex(copy, index) : index + 2;
+        const numericIndex = Number(displayIndex);
+        let slot = Number.isFinite(numericIndex) && numericIndex > 0 ? Math.floor(numericIndex) : index + 2;
+        let label = '';
+        while (slot > 0) {
+            slot -= 1;
+            label = String.fromCharCode(65 + slot % 26) + label;
+            slot = Math.floor(slot / 26);
+        }
+        return { copyId: String(copy.copyId), label: `#${label}` };
+    });
+    const scopeInfo = typeof getCanvasBookmarkBrowseScopeForFiltering === 'function'
+        ? getCanvasBookmarkBrowseScopeForFiltering()
+        : { scope: typeof searchUiState !== 'undefined' && searchUiState.areaSearchScope };
+    const activeScope = scopeInfo && scopeInfo.scope;
+    const scope = activeScope ? {
+        kind: String(activeScope.kind || ''),
+        id: String(activeScope.id || ''),
+        label: String(activeScope.label || '').trim(),
+        source: String(activeScope.source || scopeInfo.source || ''),
+        directoryKey: String(activeScope.directoryKey || ''),
+        copyId: String(activeScope.copyId || ''),
+        memberIds: Array.isArray(activeScope.memberIds) ? activeScope.memberIds.slice() : [],
+        rectSnapshot: activeScope.rectSnapshot ? structuredClone(activeScope.rectSnapshot) : null
+    } : null;
+    return { pinned, permanentCopies, scope };
+}
+
+function getSearchExportScopeLabel(snapshot, isZh) {
+    const scope = snapshot && snapshot.scope;
+    if (!scope) return '';
+    return (scope.label || (scope.directoryKey === 'folder-pinned' || scope.id === 'folder-pinned'
+        ? (isZh ? '置顶' : 'Pinned') : scope.id || scope.kind)).replace(/\s+/g, ' ').trim();
+}
+
+function extractSearchItemLocationDetails(entry, exportSnapshot = getSearchExportSnapshot()) {
+    const raw = entry && (entry.rawItem || entry);
+    let locations = entry && Array.isArray(entry.locations) && entry.locations.length
+        ? entry.locations : (raw && Array.isArray(raw.locations) ? raw.locations : []);
+    if (!locations.length && raw && (raw.source === 'permanent' || raw.source === 'temporary')) {
+        locations = [{
+            source: raw.source, sectionId: raw.sectionId, copyId: raw.copyId,
+            label: raw.sectionLabel || (raw.source === 'permanent' ? '#A' : ''), title: raw.sectionTitle
+        }];
+    }
+    const details = [];
+    const seen = new Set();
+    const append = (location) => {
+        const source = String(location.source || 'temporary');
+        const copyId = String(location.copyId || '').trim();
+        const sectionId = String(location.sectionId || '').trim();
+        const isCopy = copyId && copyId !== 'null';
+        const text = extractSearchItemLocationsSummary({ locations: [location] })[0] || '';
+        const key = `${source}:${source === 'permanent' ? (isCopy ? copyId : 'main') : sectionId}:${text}`;
+        if (!text || seen.has(key)) return;
+        seen.add(key);
+        const pinned = exportSnapshot.pinned;
+        const directoryPinned = !!(pinned && (source === 'permanent'
+            ? (isCopy ? pinned.permanentCopies.has(copyId) : pinned.permanentMain)
+            : pinned.tempSections.has(sectionId)));
+        details.push({ source, sectionId: source === 'permanent' ? null : sectionId || null,
+            copyId: source === 'permanent' && isCopy ? copyId : null, text, directoryPinned });
+    };
+    locations.forEach(location => {
+        if (!location) return;
+        append(location);
+        if (location.source === 'permanent' && (!location.copyId || location.copyId === 'null')) {
+            exportSnapshot.permanentCopies.forEach(copy => append({
+                ...location, copyId: copy.copyId, label: copy.label, title: ''
+            }));
+        }
+    });
+    return details;
+}
+
+function extractSearchItemLocationsSummary(entry, options = {}) {
+    if (options.includePin) {
+        const details = extractSearchItemLocationDetails(entry, options.exportSnapshot || getSearchExportSnapshot());
+        return Array.from(new Set(details.map(location => `${location.directoryPinned ? '📌 ' : ''}${location.text}`)));
+    }
     const isZh = (typeof currentLang !== 'undefined' ? currentLang : 'zh_CN') === 'zh_CN';
     const raw = (entry && entry.rawItem) ? entry.rawItem : entry;
     const locs = (entry && Array.isArray(entry.locations) && entry.locations.length)
@@ -5928,6 +6014,8 @@ function buildSearchMarkdownHeaderLines(options, isZh, exportedCount, extraTypeL
 
     const headerLines = [];
     headerLines.push(`${isZh ? '搜索内容' : 'Search Query'}: ${query || (isZh ? '全部' : 'All')}`);
+    const scopeLabel = getSearchExportScopeLabel(options && options.exportSnapshot, isZh);
+    if (scopeLabel) headerLines.push(`${isZh ? '搜索范围' : 'Search Scope'}: ${scopeLabel}`);
     if (isSel) {
         const selText = totalMatched > exportedCount
             ? (isZh ? `已勾选 ${exportedCount} 项（共匹配 ${totalMatched} 项）` : `${exportedCount} selected (${totalMatched} matched)`)
@@ -5945,12 +6033,12 @@ function buildSearchMarkdownHeaderLines(options, isZh, exportedCount, extraTypeL
     return headerLines;
 }
 
-function extractSearchItemMetadataSnapshot(entry, fallbackEntry = null) {
+function extractSearchItemMetadataSnapshot(entry, fallbackEntry = null, options = {}) {
     const src = fallbackEntry || entry;
     const raw = (src && src.rawItem) ? src.rawItem : src;
     const isZh = (typeof currentLang !== 'undefined' ? currentLang : 'zh_CN') === 'zh_CN';
 
-    const locations = extractSearchItemLocationsSummary(src);
+    const locations = extractSearchItemLocationsSummary(src, options);
     const path = extractSearchItemPathSummary(src);
 
     let dateAddedTs = Number((src && src.dateAdded) || (raw && raw.dateAdded) || 0) || 0;
@@ -6089,7 +6177,7 @@ function formatTableRowCellPlainText(rowData, field, isZh, options = {}) {
             return subs.length > 3 ? `${cntLabel} (${preview}…)` : `${cntLabel} (${preview})`;
         }
         case 'locations': {
-            const locs = extractSearchItemLocationsSummary(rowData);
+            const locs = extractSearchItemLocationsSummary(rowData, { includePin: true, exportSnapshot: options.exportSnapshot });
             return locs.length ? locs.join(', ') : '-';
         }
         case 'path':
@@ -6122,6 +6210,7 @@ function formatTableRowCellPlainText(rowData, field, isZh, options = {}) {
 }
 
 function buildSearchTableMarkdown(visualRows, isZh, options = {}) {
+    const exportSnapshot = options.exportSnapshot || getSearchExportSnapshot();
     const allCols = getActiveTableExportDataColumns();
     const excluded = getSearchExportTableExcludedColsSet();
     let cols = allCols.filter(c => !excluded.has(c.field));
@@ -6131,12 +6220,12 @@ function buildSearchTableMarkdown(visualRows, isZh, options = {}) {
     const rows = Array.isArray(visualRows) ? visualRows : [];
     const useHtmlColor = (options && options.htmlColor !== undefined) ? !!options.htmlColor : getSearchExportMdHtmlColorEnabled();
     const needsMeta = cols.some(c => c.field === 'dateAdded' || c.field === 'lastVisitTime');
-    const headerLines = buildSearchMarkdownHeaderLines(options, isZh, rows.length);
+    const headerLines = buildSearchMarkdownHeaderLines({ ...options, exportSnapshot }, isZh, rows.length);
     const headerLine = `| ${cols.map(c => escapeMarkdownTableCellText(c.title)).join(' | ')} |`;
     const sepLine = `| ${cols.map(() => '---').join(' | ')} |`;
     const bodyLines = rows.map((row) => {
         const metaSnapshot = needsMeta ? extractSearchItemMetadataSnapshot(row) : null;
-        return `| ${cols.map(c => escapeMarkdownTableCellText(formatTableRowCellPlainText(row, c.field, isZh, { htmlColor: useHtmlColor, metaSnapshot }))).join(' | ')} |`;
+        return `| ${cols.map(c => escapeMarkdownTableCellText(formatTableRowCellPlainText(row, c.field, isZh, { htmlColor: useHtmlColor, metaSnapshot, exportSnapshot }))).join(' | ')} |`;
     });
     return [...headerLines, headerLine, sepLine, ...bodyLines].join('\n');
 }
@@ -6211,13 +6300,15 @@ function formatTableRowCellCsvText(rowData, field, isZh, options = {}) {
         case 'noteColor':
             return extractSearchItemNoteColorsSummary(rowData, isZh);
         default: {
-            const val = formatTableRowCellPlainText(rowData, field, isZh, { htmlColor: false, metaSnapshot: options && options.metaSnapshot });
+            const val = formatTableRowCellPlainText(rowData, field, isZh, { htmlColor: false, metaSnapshot: options.metaSnapshot, exportSnapshot: options.exportSnapshot });
             return val === '-' ? '' : val;
         }
     }
 }
 
-function buildSearchTableCsv(visualRows, isZh) {
+function buildSearchTableCsv(visualRows, isZh, options = {}) {
+    const exportSnapshot = options.exportSnapshot || getSearchExportSnapshot();
+    const scopeLabel = getSearchExportScopeLabel(exportSnapshot, isZh);
     const allCols = getActiveTableExportDataColumns();
     const excluded = getSearchExportTableExcludedColsSet(null, 'csv');
     let baseCols = allCols.filter(c => !excluded.has(c.field));
@@ -6245,15 +6336,20 @@ function buildSearchTableCsv(visualRows, isZh) {
     });
 
     const needsMeta = cols.some(c => c.field === 'dateAdded' || c.field === 'lastVisitTime');
-    const headerLine = cols.map(c => escapeCsvCellText(c.title)).join(',');
+    const headerCells = cols.map(c => c.title);
+    if (scopeLabel) headerCells.push(isZh ? '搜索范围' : 'Search Scope');
+    const headerLine = headerCells.map(escapeCsvCellText).join(',');
     const bodyLines = rows.map((row) => {
         const metaSnapshot = needsMeta ? extractSearchItemMetadataSnapshot(row) : null;
-        return cols.map(c => escapeCsvCellText(formatTableRowCellCsvText(row, c.field, isZh, { metaSnapshot }))).join(',');
+        const cells = cols.map(c => formatTableRowCellCsvText(row, c.field, isZh, { metaSnapshot, exportSnapshot }));
+        if (scopeLabel) cells.push(scopeLabel);
+        return cells.map(escapeCsvCellText).join(',');
     });
     return [headerLine, ...bodyLines].join('\r\n');
 }
 
 function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
+    const exportSnapshot = options.exportSnapshot || getSearchExportSnapshot();
     const fieldsSet = (options && options.fieldsSet) || getSearchExportGridMdFieldsSet();
     const useHtmlColor = (options && options.htmlColor !== undefined) ? !!options.htmlColor : getSearchExportMdHtmlColorEnabled();
     const list = (Array.isArray(visualRows) ? visualRows : []).filter(e => e && e.type !== 'bookmark-group-more');
@@ -6274,10 +6370,10 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
     const presentKinds = new Set(list.map(resolveEntryKind));
     const isMixedTypes = presentKinds.size > 1;
     const singleTypeLabel = (!isMixedTypes && presentKinds.size === 1) ? kindDisplayLabel(Array.from(presentKinds)[0]) : '';
-    lines.push(...buildSearchMarkdownHeaderLines(options, isZh, list.length, singleTypeLabel));
+    lines.push(...buildSearchMarkdownHeaderLines({ ...options, exportSnapshot }, isZh, list.length, singleTypeLabel));
 
     const appendDetailLines = (entry) => {
-        const snap = extractSearchItemMetadataSnapshot(entry);
+        const snap = extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot });
         if (fieldsSet.has('locations') && snap.locations.length) {
             lines.push(`   - ${isZh ? '位置' : 'Locations'}: ${snap.locations.join(', ')}`);
         }
@@ -6324,7 +6420,10 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
                 lines.push(`${counter}. ${titleLine}`);
             }
 
-            const snap = extractSearchItemMetadataSnapshot(entry);
+            const snap = extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot });
+            if (fieldsSet.has('locations') && snap.locations.length) {
+                lines.push(`   - ${isZh ? '位置' : 'Locations'}: ${snap.locations.join(', ')}`);
+            }
             const bookmarkCountText = (isMatchedStats && totalCount > count)
                 ? (isZh ? `匹配 ${count} / 共 ${totalCount} 个` : `${count} matched / ${totalCount} total`)
                 : (isZh ? `${count} 个` : `${count}`);
@@ -6379,7 +6478,7 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
     return lines.join('\n');
 }
 
-function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta, jsonFieldsSet) {
+function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta, jsonFieldsSet, exportSnapshot = getSearchExportSnapshot()) {
     if (!payload || !includeSearchMeta || !metaEntry) return;
     const snap = extractSearchItemMetadataSnapshot(metaEntry);
     if (jsonFieldsSet.has('dateAdded') && snap.dateAdded > 0) {
@@ -6388,6 +6487,10 @@ function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta
     const searchMeta = {};
     if (jsonFieldsSet.has('locations') && snap.locations.length) {
         searchMeta.locations = snap.locations;
+    }
+    if (jsonFieldsSet.has('locations')) {
+        const locationDetails = extractSearchItemLocationDetails(metaEntry, exportSnapshot);
+        if (locationDetails.length) searchMeta.locationDetails = locationDetails;
     }
     if (jsonFieldsSet.has('path') && snap.path) {
         searchMeta.path = snap.path;
@@ -6409,6 +6512,7 @@ function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta
 
 async function buildSearchExportJsonProtocol(context) {
     const { isZh, tempItems, metaSourceMap, title } = context;
+    const exportSnapshot = context.exportSnapshot || getSearchExportSnapshot();
     const includeSearchMeta = getSearchExportJsonMode() === 'rich';
     const jsonFieldsSet = includeSearchMeta ? getSearchExportJsonFieldsSet() : new Set();
     const resolveMetaSource = (item) => (metaSourceMap && item && metaSourceMap.get(item)) || item;
@@ -6469,7 +6573,7 @@ async function buildSearchExportJsonProtocol(context) {
                 folderCopy.note = item.note;
                 folderCopy.noteColor = item.noteColor || NOTE_COLOR_DEFAULT;
             }
-            attachSearchMetaToJsonPayloadItem(folderCopy, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet);
+            attachSearchMetaToJsonPayloadItem(folderCopy, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet, exportSnapshot);
             payloadItems.push(folderCopy);
             continue;
         }
@@ -6484,7 +6588,7 @@ async function buildSearchExportJsonProtocol(context) {
             });
             if (built) {
                 delete built.__canvasPayloadSource;
-                attachSearchMetaToJsonPayloadItem(built, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet);
+                attachSearchMetaToJsonPayloadItem(built, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet, exportSnapshot);
                 payloadItems.push(built);
                 continue;
             }
@@ -6498,7 +6602,7 @@ async function buildSearchExportJsonProtocol(context) {
             if (folderPayloads && folderPayloads.length) {
                 folderPayloads.forEach((fp) => {
                     if (fp) delete fp.__canvasPayloadSource;
-                    attachSearchMetaToJsonPayloadItem(fp, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet);
+                    attachSearchMetaToJsonPayloadItem(fp, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet, exportSnapshot);
                     payloadItems.push(fp);
                 });
             } else {
@@ -6522,13 +6626,13 @@ async function buildSearchExportJsonProtocol(context) {
                         ? fallbackNoteMeta
                         : (item.source === 'permanent' && item.id ? readPermanentNodeNoteMetaCachedForPayload(item.id) : null)
                 );
-                attachSearchMetaToJsonPayloadItem(fallbackPayload, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet);
+                attachSearchMetaToJsonPayloadItem(fallbackPayload, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet, exportSnapshot);
                 payloadItems.push(fallbackPayload);
             }
         } else {
             const bmPayload = buildSearchBookmarkPayload(item, isZh);
             delete bmPayload.__canvasPayloadSource;
-            attachSearchMetaToJsonPayloadItem(bmPayload, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet);
+            attachSearchMetaToJsonPayloadItem(bmPayload, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet, exportSnapshot);
             payloadItems.push(bmPayload);
         }
 
@@ -6547,11 +6651,8 @@ async function buildSearchExportJsonProtocol(context) {
         items: payloadItems
     };
 
-    if (window.CanvasProtocolBridge && typeof window.CanvasProtocolBridge.buildTempSectionJsonProtocol === 'function') {
-        return window.CanvasProtocolBridge.buildTempSectionJsonProtocol(virtualSection);
-    }
-
-    return {
+    const protocol = window.CanvasProtocolBridge && typeof window.CanvasProtocolBridge.buildTempSectionJsonProtocol === 'function'
+        ? window.CanvasProtocolBridge.buildTempSectionJsonProtocol(virtualSection) : {
         format: 'bookmark-canvas-section',
         schemaVersion: 2,
         sectionType: 'temporary',
@@ -6563,6 +6664,10 @@ async function buildSearchExportJsonProtocol(context) {
         descriptionMd: '',
         items: payloadItems
     };
+    if (includeSearchMeta && exportSnapshot.scope) {
+        protocol.searchMeta = { query: context.query || '', scope: exportSnapshot.scope };
+    }
+    return protocol;
 }
 
 async function copySearchExportText(text) {
@@ -6836,6 +6941,7 @@ async function handleSearchExportAction(actionType) {
             || actionType === 'copy-json'
             || actionType === 'export-json';
         const context = await collectBookmarkExportTargetContext(null, { needTempItems });
+        context.exportSnapshot = getSearchExportSnapshot();
         if (!context.visualRows.length || (needTempItems && !context.tempItems.length)) {
             showCanvasToastSafe(isZh ? '没有可用的搜索结果' : 'No available search results', 'warning', 1800);
             return;
@@ -6867,6 +6973,7 @@ async function handleSearchExportAction(actionType) {
             }
             const mdExportOptions = {
                 query: context.query,
+                exportSnapshot: context.exportSnapshot,
                 totalMatchedCount: context.totalMatchedCount,
                 isSel: context.isSel
             };
@@ -6942,6 +7049,7 @@ async function handleSearchExportAction(actionType) {
         if (actionType === 'copy-md' || actionType === 'export-md') {
             const mdExportOptions = {
                 query: context.query,
+                exportSnapshot: context.exportSnapshot,
                 totalMatchedCount: context.totalMatchedCount,
                 isSel: context.isSel
             };
@@ -6980,7 +7088,7 @@ async function handleSearchExportAction(actionType) {
         }
 
         if (actionType === 'copy-csv' || actionType === 'export-csv') {
-            const csvText = buildSearchTableCsv(context.visualRows, isZh);
+            const csvText = buildSearchTableCsv(context.visualRows, isZh, { exportSnapshot: context.exportSnapshot });
             if (!csvText.trim()) {
                 showCanvasToastSafe(isZh ? '没有可导出的 CSV 内容' : 'No CSV content', 'warning', 1800);
                 return;
@@ -7377,7 +7485,7 @@ function renderSearchExportConfigPopoverBody() {
                         return `<button type="button" data-json-field="${escapeHtml(f.key)}" class="canvas-export-field-pill${on ? ' is-selected' : ''}">${on ? '✓ ' : ''}${escapeHtml(isZh ? f.zh : f.en)}</button>`;
                     }).join('')}
                 </div>
-                <div class="canvas-export-config-hint">${escapeHtml(isZh ? '以上字段作为 searchMeta 扩展字段附带（标题与网址为必填基础字段），仍可无损导回画布。' : 'Attached as searchMeta metadata while keeping full Canvas import compatibility.')}</div>
+                <div class="canvas-export-config-hint">${escapeHtml(isZh ? '以上字段作为 searchMeta 扩展字段附带；位置包含各来源的目录置顶状态，局部搜索另附范围信息。导入时不会自动置顶新栏目。' : 'Location details include directory pin states; scoped searches also include their scope. Importing does not pin new sections automatically.')}</div>
             ` : `
                 <div class="canvas-export-config-hint">${escapeHtml(isZh ? '仅输出标准画布字段（标题、网址、标签、笔记、目录树），与特殊临时栏目导出的精简 JSON 一致。' : 'Outputs standard Canvas fields only (title, url, tags, note, children).')}</div>
             `}
@@ -22031,6 +22139,87 @@ function setupSearchPanelAutoInfiniteScroll(panel) {
  * @param {Object} options - 渲染配置 (isZh, compact, disableLocationJumpBadges)
  * @returns {string} 位置徽章行 HTML 字符串
  */
+let canvasSearchPinnedSnapshot = null;
+
+function refreshCanvasSearchPinnedSnapshot() {
+    const directory = window.CanvasSidebarDirectory;
+    canvasSearchPinnedSnapshot = directory && typeof directory.getPinnedEntitySnapshot === 'function'
+        ? directory.getPinnedEntitySnapshot() : null;
+    return canvasSearchPinnedSnapshot;
+}
+
+function getCanvasSearchPinTarget(item) {
+    if (!item) return null;
+    if (item.type === 'group-result' || item.id === 'group-aggregation-result' || Array.isArray(item.targetIds)) return null;
+    const id = String(item.id || '').trim();
+    if (item.type === 'permanent-section') {
+        const copyId = String(item.copyId || '').trim();
+        return copyId && copyId !== 'null' ? { kind: 'permanent-copy', id: copyId }
+            : { kind: 'permanent-main', id: '' };
+    }
+    if (item.type === 'temp-section') return { kind: 'temp-section', id: String(item.sectionId || id) };
+    if (isCanvasCardGroupSearchResult(item)) return { kind: 'card-group', id };
+    if (item.type === 'md-node') return { kind: 'md-node', id };
+    if (item.type === 'edge') return { kind: 'edge', id };
+    return null;
+}
+
+function isCanvasSearchTargetPinned(kind, id, direct = false) {
+    const snapshot = canvasSearchPinnedSnapshot;
+    if (!snapshot) return false;
+    if (direct && snapshot.directPins) return snapshot.directPins.has(`${kind}:${String(id || '')}`);
+    if (kind === 'permanent-main') return snapshot.permanentMain === true;
+    const fields = {
+        'permanent-copy': 'permanentCopies', 'temp-section': 'tempSections',
+        'card-group': 'cardGroups', 'md-node': 'mdNodes', edge: 'edges'
+    };
+    const set = snapshot[fields[kind]];
+    return !!(set && set.has(String(id || '')));
+}
+
+function renderCanvasSearchLocationPinHtml(location) {
+    const isPermanent = location.source === 'permanent';
+    const copyId = String(location.copyId || '').trim();
+    const kind = isPermanent ? (copyId && copyId !== 'null' ? 'permanent-copy' : 'permanent-main') : 'temp-section';
+    const id = isPermanent ? (kind === 'permanent-copy' ? copyId : '') : String(location.sectionId || '');
+    const pinned = isCanvasSearchTargetPinned(kind, id);
+    const label = currentLang === 'en' ? 'Pinned location' : '已置顶的位置';
+    return `<span class="canvas-search-location-pin" data-pin-kind="${kind}" data-pin-id="${escapeHtml(id)}"${pinned ? '' : ' hidden'} role="img" aria-label="${label}"><i class="fas fa-thumbtack" aria-hidden="true"></i></span>`;
+}
+
+function renderCanvasSearchPinIndicatorHtml(item, isZh) {
+    const target = getCanvasSearchPinTarget(item);
+    if (!target) return '';
+    const pinned = isCanvasSearchTargetPinned(target.kind, target.id, true);
+    const label = isZh ? '已置顶' : 'Pinned';
+    return `<span class="canvas-search-pin-indicator" data-pin-kind="${target.kind}" data-pin-id="${escapeHtml(target.id)}"${pinned ? '' : ' hidden'} role="img" aria-label="${label}" title="${label}"><i class="fas fa-thumbtack" aria-hidden="true"></i></span>`;
+}
+
+function syncCanvasSearchPinIndicators() {
+    const panel = getSearchResultsPanel();
+    if (!panel || !panel.classList.contains('visible') || (typeof window.currentView === 'string' && window.currentView !== 'canvas')) return;
+    refreshCanvasSearchPinnedSnapshot();
+    document.querySelectorAll('.canvas-search-pin-indicator, .canvas-search-location-pin').forEach((element) => {
+        const direct = element.classList.contains('canvas-search-pin-indicator');
+        element.hidden = !isCanvasSearchTargetPinned(element.dataset.pinKind, element.dataset.pinId, direct);
+    });
+}
+
+function buildCanvasSearchPinColumn(isZh) {
+    return {
+        title: isZh ? '置顶' : 'PIN', field: 'pinned', width: 52, minWidth: 52,
+        hozAlign: 'center', headerHozAlign: 'center', headerSort: false, resizable: false,
+        formatter: (cell) => renderCanvasSearchPinIndicatorHtml(cell.getData().rawItem || cell.getData(), isZh)
+    };
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('canvas-directory-pinned-keys-changed', syncCanvasSearchPinIndicators);
+    window.addEventListener('storage', (event) => {
+        if (event.key === 'bcs:sidebar:directory_pinned_keys' || event.key === null) syncCanvasSearchPinIndicators();
+    });
+}
+
 function renderCanvasBookmarkLocationsHtml(item, options = {}) {
     const disableBadges = Boolean(options.disableLocationJumpBadges || (typeof disableLocationJumpBadges !== 'undefined' && disableLocationJumpBadges));
     if (disableBadges) return '';
@@ -22149,7 +22338,7 @@ function renderCanvasBookmarkLocationsHtml(item, options = {}) {
         try {
             const copies = typeof getPermanentCopyShellsForSearch === 'function' ? getPermanentCopyShellsForSearch() : [];
             const clickAttrBase = `data-loc-id="${escapeHtml(String(loc.id || ''))}" data-loc-source="permanent"`;
-            copyBadges.push(makeChip('#A', '#059669', `${clickAttrBase} data-copy-id="null"`, '', isZh ? '永久栏目 #A' : 'Permanent #A'));
+            copyBadges.push(makeChip(`${renderCanvasSearchLocationPinHtml({ source: 'permanent' })}#A`, '#059669', `${clickAttrBase} data-copy-id="null"`, '', isZh ? '永久栏目 #A' : 'Permanent #A'));
 
             const toAlphaLocal = (num) => (num > 0 ? String.fromCharCode(64 + num) : '');
             copies.forEach((c, idx) => {
@@ -22157,12 +22346,12 @@ function renderCanvasBookmarkLocationsHtml(item, options = {}) {
                 if (!copyId) return;
                 const dIdx = typeof getPermanentCopySearchDisplayIndex === 'function' ? getPermanentCopySearchDisplayIndex(c, idx) : (idx + 2);
                 const label = toAlphaLocal(dIdx);
-                copyBadges.push(makeChip(`#${label}`, '#059669', `${clickAttrBase} data-copy-id="${escapeHtml(copyId)}"`, '', isZh ? `永久栏目 #${label}` : `Permanent #${label}`));
+                copyBadges.push(makeChip(`${renderCanvasSearchLocationPinHtml({ source: 'permanent', copyId })}#${label}`, '#059669', `${clickAttrBase} data-copy-id="${escapeHtml(copyId)}"`, '', isZh ? `永久栏目 #${label}` : `Permanent #${label}`));
             });
         } catch (_) { }
 
         if (copyBadges.length === 0) {
-            copyBadges.push(makeChip('#A', '#059669', `data-loc-id="${escapeHtml(String(loc.id || ''))}" data-loc-source="permanent" data-copy-id="null"`, '', isZh ? '永久栏目 #A' : 'Permanent #A'));
+            copyBadges.push(makeChip(`${renderCanvasSearchLocationPinHtml({ source: 'permanent' })}#A`, '#059669', `data-loc-id="${escapeHtml(String(loc.id || ''))}" data-loc-source="permanent" data-copy-id="null"`, '', isZh ? '永久栏目 #A' : 'Permanent #A'));
         }
 
         allBadges.push(...copyBadges);
@@ -22190,7 +22379,7 @@ function renderCanvasBookmarkLocationsHtml(item, options = {}) {
                 content = escapeHtml(isSearchSrc ? (isZh ? '搜索' : 'Search') : (isZh ? '临时栏目' : 'Temporary'));
             }
             const attr = `data-loc-id="${escapeHtml(String(loc.id || ''))}" data-loc-source="${escapeHtml(String(loc.source || 'temporary'))}" data-loc-section="${escapeHtml(String(loc.sectionId || ''))}"`;
-            return makeChip(content, color, attr, '', [seq, rawTitle].filter(Boolean).join(' '));
+            return makeChip(renderCanvasSearchLocationPinHtml(loc) + content, color, attr, '', [seq, rawTitle].filter(Boolean).join(' '));
         });
 
         allBadges.push(...tempBadges);
@@ -22428,6 +22617,7 @@ function bindCanvasGridRightScrollbarEvents() {
 let canvasSearchTabulatorInstance = null;
 let canvasSearchTabulatorActiveMode = '';
 let isAppendingTableChunk = false;
+let canvasTabulatorEmptyGridRaf = null;
 
 /**
  * 判断 Tabulator 表格实例是否真正完成构建并就绪
@@ -22858,6 +23048,7 @@ let canvasTabulatorRightScrollRaf = null;
  * 同步表格右侧的垂直滚动滑块与 Tabulator 内部真实滚动高度（单向驱动，rAF节流，解耦零卡顿）
  */
 function syncCanvasTabulatorRightScrollbar(immediate = false) {
+    if (immediate) syncCanvasTabulatorEmptyGrid();
     const rightScroll = document.getElementById('canvasTabulatorRightScrollbar');
     const thumb = document.getElementById('canvasTabulatorRightScrollbarThumb');
     const tableContainer = document.getElementById('canvasSearchTabulatorTable');
@@ -23708,14 +23899,77 @@ function getCanvasTabulatorActiveModeKey() {
  */
 function getCanvasTabulatorLayoutMode(mode) {
     if (!mode) mode = getCanvasTabulatorActiveModeKey();
-    if (mode === 'structure' || mode === 'description') {
+    if (mode === 'structure') return 'fitColumns';
+    if (mode === 'description') {
         const savedWidths = getSavedTabulatorColumnWidths(mode);
-        const hasFixedContentWidth = (mode === 'structure' && savedWidths['summary']) || (mode === 'description' && savedWidths['descriptionText']);
-        if (!hasFixedContentWidth) {
+        if (!savedWidths['descriptionText']) {
             return "fitColumns";
         }
     }
     return "fitDataFill";
+}
+
+function getCanvasTabulatorColumnSchemaKey(mode, rows, isZh) {
+    const hasAnchors = mode === 'structure' && (rows || []).some(row => row && (row.rawItem || row).type === 'anchor');
+    return `${mode}|${isZh ? 'zh' : 'en'}|${hasAnchors ? 'anchors' : ''}`;
+}
+
+function scheduleCanvasTabulatorEmptyGrid() {
+    if (canvasTabulatorEmptyGridRaf !== null) return;
+    canvasTabulatorEmptyGridRaf = requestAnimationFrame(() => {
+        canvasTabulatorEmptyGridRaf = null;
+        syncCanvasTabulatorEmptyGrid();
+    });
+}
+
+function syncCanvasTabulatorEmptyGrid() {
+    const container = document.getElementById('canvasSearchTabulatorTable');
+    const holder = container && container.querySelector('.tabulator-tableholder');
+    const table = holder && holder.querySelector('.tabulator-table');
+    if (!holder || !table || !isCanvasSearchTabulatorReady() || !holder.clientHeight) return;
+    let grid = holder.querySelector('.canvas-tabulator-empty-grid');
+    let sideGrid = holder.querySelector('.canvas-tabulator-side-grid');
+    const columns = canvasSearchTabulatorInstance.getColumns().filter(column => column.isVisible());
+    let width = 0;
+    const boundaries = columns.map(column => {
+        width += column.getWidth();
+        return width;
+    });
+    const row = table.querySelector('.tabulator-row');
+    const rowHeight = row && row.offsetHeight || 38;
+    const sideWidth = holder.clientWidth - width;
+    if (sideWidth > 0 && table.offsetHeight > 0) {
+        if (!sideGrid) {
+            sideGrid = document.createElement('div');
+            sideGrid.className = 'canvas-tabulator-side-grid';
+            sideGrid.setAttribute('aria-hidden', 'true');
+            holder.appendChild(sideGrid);
+        }
+        sideGrid.style.left = `${Math.max(0, width - 1)}px`;
+        sideGrid.style.top = `${table.offsetTop}px`;
+        sideGrid.style.height = `${table.offsetHeight}px`;
+        sideGrid.style.width = `${sideWidth + Math.min(1, width)}px`;
+        sideGrid.style.setProperty('--canvas-empty-row-height', `${rowHeight}px`);
+    } else if (sideGrid) {
+        sideGrid.remove();
+    }
+    const top = table.offsetTop + table.offsetHeight;
+    const height = Math.max(0, holder.clientHeight - top);
+    if (!height) {
+        if (grid) grid.remove();
+        return;
+    }
+    if (!grid) {
+        grid = document.createElement('div');
+        grid.className = 'canvas-tabulator-empty-grid';
+        grid.setAttribute('aria-hidden', 'true');
+        holder.appendChild(grid);
+    }
+    grid.style.top = `${top}px`;
+    grid.style.height = `${height}px`;
+    grid.style.width = `${Math.max(width, holder.clientWidth)}px`;
+    grid.style.setProperty('--canvas-empty-row-height', `${rowHeight}px`);
+    grid.innerHTML = boundaries.map(x => `<span style="left:${x - 1}px"></span>`).join('');
 }
 
 /**
@@ -23755,6 +24009,7 @@ function feedCanvasSearchTabulatorData(containerEl, displayResults, renderQuery,
     const hasTableholder = !!containerEl.querySelector('.tabulator-tableholder');
     const activeMode = getCanvasTabulatorActiveModeKey();
     const expectedLayout = getCanvasTabulatorLayoutMode(activeMode);
+    const columnSchemaKey = getCanvasTabulatorColumnSchemaKey(activeMode, totalResults, isZh);
 
     const isReady = isCanvasSearchTabulatorReady();
     const currentQ = renderQuery || (searchUiState && searchUiState.query) || (typeof document !== 'undefined' && document.getElementById('searchInput') && document.getElementById('searchInput').value) || '';
@@ -23788,13 +24043,13 @@ function feedCanvasSearchTabulatorData(containerEl, displayResults, renderQuery,
     }
 
     if (!canvasSearchTabulatorInstance || !isReady || !hasTableholder || canvasSearchTabulatorActiveMode !== activeMode || (canvasSearchTabulatorInstance.options && canvasSearchTabulatorInstance.options.layout !== expectedLayout)) {
-        initCanvasSearchTabulator(containerEl, initialData, isZh);
+        initCanvasSearchTabulator(containerEl, initialData, isZh, totalResults);
     } else {
         try {
-            // 仅在表头尚未初始化或模式切换时才重构列，输入检索过程中直接 replaceData，杜绝 setColumns 销毁重排引发卡顿
             const currentCols = typeof canvasSearchTabulatorInstance.getColumnDefinitions === 'function' ? canvasSearchTabulatorInstance.getColumnDefinitions() : null;
-            if (!currentCols || currentCols.length === 0 || canvasSearchTabulatorActiveMode !== activeMode) {
-                canvasSearchTabulatorInstance.setColumns(getCanvasTabulatorColumns(isZh, activeMode, initialData));
+            if (!currentCols || currentCols.length === 0 || canvasSearchTabulatorInstance._canvasColumnSchemaKey !== columnSchemaKey) {
+                canvasSearchTabulatorInstance.setColumns(getCanvasTabulatorColumns(isZh, activeMode, totalResults));
+                canvasSearchTabulatorInstance._canvasColumnSchemaKey = columnSchemaKey;
             }
             canvasSearchTabulatorInstance.replaceData(initialData);
             const curSorters = (canvasSearchTabulatorInstance && typeof canvasSearchTabulatorInstance.getSorters === 'function') ? (canvasSearchTabulatorInstance.getSorters() || []) : [];
@@ -23834,7 +24089,7 @@ function feedCanvasSearchTabulatorData(containerEl, displayResults, renderQuery,
             }
             safeRedrawCanvasSearchTabulator(false);
         } catch (err) {
-            initCanvasSearchTabulator(containerEl, initialData, isZh);
+            initCanvasSearchTabulator(containerEl, initialData, isZh, totalResults);
         }
     }
 
@@ -23902,7 +24157,7 @@ function renderCanvasTableBookmarkLocationsHtml(locations, isZh, itemData = {}) 
         const safeColor = escapeHtml(color);
         const fullTitle = [seq, rawTitle].filter(Boolean).join(' - ') || (isPerm ? '永久栏目' : '临时栏目');
 
-        chips.push(`<button type="button" class="search-loc-chip canvas-bookmark-location-chip canvas-bookmark-location-chip-compact" ${clickAttrBase} ${extraAttr} style="cursor:pointer; --loc-color:${safeColor}; border-color:${safeColor}; color:${safeColor}; background:${safeColor}18; margin:0; flex-shrink:0;" title="${escapeHtml(fullTitle)}"><span class="canvas-bookmark-location-chip-text">${content}</span></button>`);
+        chips.push(`<button type="button" class="search-loc-chip canvas-bookmark-location-chip canvas-bookmark-location-chip-compact" ${clickAttrBase} ${extraAttr} style="cursor:pointer; --loc-color:${safeColor}; border-color:${safeColor}; color:${safeColor}; background:${safeColor}18; margin:0; flex-shrink:0;" title="${escapeHtml(fullTitle)}"><span class="canvas-bookmark-location-chip-text">${renderCanvasSearchLocationPinHtml(loc)}${content}</span></button>`);
     });
 
     if (chips.length <= 1) {
@@ -25413,10 +25668,7 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
     const savedWidths = getSavedTabulatorColumnWidths(mode);
 
     if (mode === 'structure') {
-        const hasContent = Array.isArray(tableData) && tableData.some(d => {
-            const txt = d && d.summary;
-            return txt && String(txt).trim() !== '' && String(txt).trim() !== '-';
-        });
+        const hasAnchorDetails = Array.isArray(tableData) && tableData.some(d => d && (d.rawItem || d).type === 'anchor');
         const typeCol = {
             title: isZh ? "类型" : "Type",
             field: "typeLabel",
@@ -25476,7 +25728,7 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
                 title: isZh ? "标题" : "Title",
                 field: "title",
                 minWidth: 160,
-                ...(savedWidths['title'] ? { width: savedWidths['title'] } : (hasContent ? { width: 220 } : { widthGrow: 1 })),
+                ...(savedWidths['title'] ? { width: savedWidths['title'] } : (hasAnchorDetails ? { width: 220 } : { widthGrow: 1 })),
                 resizable: true,
                 headerSort: true,
                 headerSortTristate: true,
@@ -25552,9 +25804,9 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
             }
         ];
 
-        if (hasContent) {
+        if (hasAnchorDetails) {
             cols.push({
-                title: isZh ? "内容" : "Content",
+                title: isZh ? "位置 / 时间" : "Position / Time",
                 field: "summary",
                 minWidth: 200,
                 ...(savedWidths['summary'] ? { width: savedWidths['summary'] } : { widthGrow: 1 }),
@@ -25581,25 +25833,16 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
                             ${timeHtml}
                         </div>`;
                     }
-                    if (!d.summary) return '<span class="text-muted" style="opacity:0.4;">-</span>';
-                    const query = (typeof searchUiState !== 'undefined' && searchUiState && searchUiState.query) || '';
-                    const highlighted = (typeof highlightSearchKeywords === 'function' && query)
-                        ? highlightSearchKeywords(d.summary, query)
-                        : escapeHtml(d.summary);
-                    return `<span style="font-size:11.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block; width:100%;" title="${escapeHtml(d.summary)}">${highlighted}</span>`;
+                    return '';
                 }
             });
         }
 
-        cols.push(typeCol);
+        cols.push(typeCol, buildCanvasSearchPinColumn(isZh));
         return applyTabulatorColumnOrder(cols, mode);
     }
 
     if (mode === 'description') {
-        const hasContent = Array.isArray(tableData) && tableData.some(d => {
-            const txt = d && (d.descriptionText || d.summary);
-            return txt && String(txt).trim() !== '' && String(txt).trim() !== '-';
-        });
         const descTypeCol = {
             title: isZh ? "说明类型" : "Type",
             field: "typeLabel",
@@ -25643,7 +25886,7 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
                 title: isZh ? "标题" : "Title",
                 field: "title",
                 minWidth: 160,
-                ...(savedWidths['title'] ? { width: savedWidths['title'] } : (hasContent ? { width: 220 } : { widthGrow: 1 })),
+                width: savedWidths['title'] || 220,
                 resizable: true,
                 headerSort: true,
                 headerSortTristate: true,
@@ -25677,31 +25920,29 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
             }
         ];
 
-        if (hasContent) {
-            cols.push({
-                title: isZh ? "内容" : "Content",
-                field: "descriptionText",
-                minWidth: 220,
-                ...(savedWidths['descriptionText'] ? { width: savedWidths['descriptionText'] } : { widthGrow: 1 }),
-                resizable: true,
-                headerSort: true,
-                headerSortTristate: true,
-                sorter: (a, b, aRow, bRow, col, dir) => compareCanvasSearchNaturalText(a, b, dir),
-                formatter: (cell) => {
-                    const d = cell.getData();
-                    const txt = d.descriptionText || d.summary || '';
-                    if (!txt) return '<span class="text-muted" style="opacity:0.4;">-</span>';
-                    const query = (typeof searchUiState !== 'undefined' && searchUiState && searchUiState.query) || '';
-                    const highlighted = (typeof highlightSearchKeywords === 'function' && query)
-                        ? highlightSearchKeywords(txt, query)
-                        : escapeHtml(txt);
-                    return `<span style="font-size:11.5px; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block; width:100%;" title="${escapeHtml(txt)}">${highlighted}</span>`;
-                }
-            });
-        }
+        cols.push({
+            title: isZh ? "内容" : "Content",
+            field: "descriptionText",
+            minWidth: 220,
+            ...(savedWidths['descriptionText'] ? { width: savedWidths['descriptionText'] } : { widthGrow: 1 }),
+            resizable: true,
+            headerSort: true,
+            headerSortTristate: true,
+            sorter: (a, b, aRow, bRow, col, dir) => compareCanvasSearchNaturalText(a, b, dir),
+            formatter: (cell) => {
+                const d = cell.getData();
+                const txt = d.descriptionText || d.summary || '';
+                if (!txt) return '<span class="text-muted" style="opacity:0.4;">-</span>';
+                const query = (typeof searchUiState !== 'undefined' && searchUiState && searchUiState.query) || '';
+                const highlighted = (typeof highlightSearchKeywords === 'function' && query)
+                    ? highlightSearchKeywords(txt, query)
+                    : escapeHtml(txt);
+                return `<span style="font-size:11.5px; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block; width:100%;" title="${escapeHtml(txt)}">${highlighted}</span>`;
+            }
+        });
 
         // 说明类型放在内容右侧，且宽度更紧凑 (95px)
-        cols.push(descTypeCol);
+        cols.push(descTypeCol, buildCanvasSearchPinColumn(isZh));
         return applyTabulatorColumnOrder(cols, mode);
     }
     return applyTabulatorColumnOrder([
@@ -26576,7 +26817,7 @@ async function handleCanvasTabulatorRowClick(e, row) {
 /**
  * 初始化或更新 Tabulator 实例
  */
-function initCanvasSearchTabulator(containerEl, tableData, isZh) {
+function initCanvasSearchTabulator(containerEl, tableData, isZh, columnData = tableData) {
     if (!containerEl) return null;
     if (typeof Tabulator === 'undefined') {
         console.error('[Search Tabulator] Tabulator library not found');
@@ -26645,7 +26886,7 @@ function initCanvasSearchTabulator(containerEl, tableData, isZh) {
             columnDefaults: {
                 headerSortTristate: true
             },
-            columns: getCanvasTabulatorColumns(isZh, activeMode, tableData),
+            columns: getCanvasTabulatorColumns(isZh, activeMode, columnData),
             rowClick: handleCanvasTabulatorRowClick,
             rowFormatter: (row) => {
                 if (typeof isCanvasSearchSelectionModeActive === 'function' && isCanvasSearchSelectionModeActive()) {
@@ -26661,7 +26902,10 @@ function initCanvasSearchTabulator(containerEl, tableData, isZh) {
             autoResize: false
         });
 
+        canvasSearchTabulatorInstance._canvasColumnSchemaKey = getCanvasTabulatorColumnSchemaKey(activeMode, columnData, isZh);
         containerEl.classList.add('canvas-search-tabulator');
+        canvasSearchTabulatorInstance.on('columnWidth', scheduleCanvasTabulatorEmptyGrid);
+        canvasSearchTabulatorInstance.on('columnVisibilityChanged', scheduleCanvasTabulatorEmptyGrid);
 
         // 挂载列拖拽移动高级交互增强（边缘自适应平滑滚动、Shift+滚轮联动、快速拖拽加速）
         bindCanvasTabulatorColumnMoveEnhancements(canvasSearchTabulatorInstance, containerEl, activeMode);
@@ -26685,6 +26929,7 @@ function initCanvasSearchTabulator(containerEl, tableData, isZh) {
         canvasSearchTabulatorInstance.on("columnMoved", function(column, columns) {
             const inst = this || canvasSearchTabulatorInstance;
             ensureCanvasTabulatorIndexColumnFirst(inst, activeMode);
+            syncCanvasTabulatorEmptyGrid();
         });
 
         if (!containerEl._hasHeaderSortCaptureBound) {
@@ -27104,6 +27349,7 @@ function renderCanvasSearchResults(results, options = {}) {
     const isBookmarkMode = searchUiState.activeMode === 'bookmark';
     const isStructureMode = searchUiState.activeMode === 'structure';
     const isDescriptionMode = searchUiState.activeMode === 'description';
+    refreshCanvasSearchPinnedSnapshot();
     let bookmarkModeCounts = null;
     let structureModeCounts = null;
     let descriptionModeCounts = null;
@@ -27799,13 +28045,13 @@ function renderCanvasSearchResults(results, options = {}) {
             }
             const chipTitle = [sectionLabel, sectionTitle].filter(Boolean).join(' ');
             return `<div class="canvas-bookmark-location-row canvas-bookmark-location-row-temp canvas-bookmark-location-row-compact canvas-bookmark-group-child-source">
-                <div class="canvas-bookmark-location-chip-row">${renderBookmarkLocationInlineChip(chipContent, color, chipTitle)}</div>
+                <div class="canvas-bookmark-location-chip-row">${renderBookmarkLocationInlineChip(renderCanvasSearchLocationPinHtml(child) + chipContent, color, chipTitle)}</div>
             </div>`;
         }
 
         const copyLabel = getPermanentCopyLabelForBookmarkSearch(child, child.label || child.sectionLabel);
         return `<div class="canvas-bookmark-location-row canvas-bookmark-location-row-permanent canvas-bookmark-location-row-compact canvas-bookmark-group-child-source">
-            <div class="canvas-bookmark-location-chip-row">${renderBookmarkLocationInlineChip(escapeHtml(copyLabel), '#059669', copyLabel)}</div>
+            <div class="canvas-bookmark-location-chip-row">${renderBookmarkLocationInlineChip(renderCanvasSearchLocationPinHtml({ source: 'permanent', copyId: child.copyId }) + escapeHtml(copyLabel), '#059669', copyLabel)}</div>
         </div>`;
     };
     const renderBookmarkChildIconHtml = (child, noteHighlight = null) => {
@@ -29494,10 +29740,12 @@ function renderCanvasSearchResults(results, options = {}) {
             ? ' data-expanded="true"'
             : '';
 
+        const pinIndicator = isGridView && (isStructureMode || isDescriptionMode)
+            ? renderCanvasSearchPinIndicatorHtml(item, isZh) : '';
         itemsHtml += `
             <div class="${rowClassName}" data-index="${index}" data-id="${escapeHtml(item.id)}" data-type="${item.type}"${bookmarkGroupExpandedAttr}${extraItemAttrs}>
                 <div class="search-result-content">
-                    <div class="search-result-title">${indexLabel}${title}</div>
+                    ${pinIndicator ? `<div class="canvas-search-pinned-title-row"><div class="search-result-title">${indexLabel}${title}</div>${pinIndicator}</div>` : `<div class="search-result-title">${indexLabel}${title}</div>`}
                     ${descHtml}
                 </div>
                 ${badge}

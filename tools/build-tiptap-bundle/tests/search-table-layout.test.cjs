@@ -1,0 +1,176 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const { JSDOM } = require('jsdom');
+
+const source = fs.readFileSync(path.resolve(__dirname, '../../../Bookmark-Canvas-main/history_html/search/search.js'), 'utf8');
+
+function extract(name) {
+  const start = source.indexOf(`function ${name}(`);
+  const end = source.indexOf('\n}', start);
+  assert.ok(start >= 0 && end >= 0, name);
+  return source.slice(start, end + 2);
+}
+
+function harness() {
+  const dom = new JSDOM('<div id="canvasSearchTabulatorTable"><div class="tabulator-tableholder"><div class="tabulator-table"><div class="tabulator-row"></div></div></div></div>');
+  const calls = { columns: [], data: [], init: [] };
+  const instance = {
+    initialized: true,
+    options: { layout: 'fitColumns' },
+    getColumnDefinitions: () => [{ field: 'index' }],
+    setColumns: columns => calls.columns.push(columns),
+    replaceData: data => calls.data.push(data),
+    getSorters: () => [],
+    getColumns: () => [],
+  };
+  const context = vm.createContext({
+    document: dom.window.document, window: dom.window,
+    searchUiState: { activeMode: 'structure', resultVisibleCount: 0 },
+    canvasSearchTabulatorInstance: instance,
+    canvasSearchTabulatorActiveMode: 'structure',
+    canvasSearchTabulatorPreSpecialSorts: null,
+    canvasSearchTabulatorActiveSpecialSortMode: null,
+    canvasSearchTabulatorPendingState: null,
+    getSavedTabulatorColumnWidths: () => ({}),
+    applyTabulatorColumnOrder: cols => cols,
+    formatCanvasTabulatorRowIndexCell: () => '',
+    buildCanvasSearchPinColumn: () => ({ field: 'pinned', title: '置顶' }),
+    isCanvasSearchTabulatorReady: () => true,
+    cancelCanvasSearchTabulatorLazyLoad: () => {},
+    buildCanvasTabulatorData: rows => rows.map(item => ({ ...item, rawItem: item })),
+    updateCanvasTabulatorLoadMoreRow: () => {},
+    requestAnimationFrame: () => {},
+    safeRedrawCanvasSearchTabulator: () => {},
+    initCanvasSearchTabulator: (container, data, isZh, allRows) => {
+      calls.init.push({ data, allRows });
+      context.canvasSearchTabulatorActiveMode = context.searchUiState.activeMode;
+      instance.options.layout = context.getCanvasTabulatorLayoutMode(context.searchUiState.activeMode);
+      instance._canvasColumnSchemaKey = context.getCanvasTabulatorColumnSchemaKey(context.searchUiState.activeMode, allRows, isZh);
+    },
+  });
+  vm.runInContext(['getCanvasTabulatorColumns', 'getCanvasTabulatorActiveModeKey', 'getCanvasTabulatorLayoutMode',
+    'getCanvasTabulatorColumnSchemaKey', 'feedCanvasSearchTabulatorData', 'syncCanvasTabulatorEmptyGrid'].map(extract).join('\n'), context);
+  const container = dom.window.document.getElementById('canvasSearchTabulatorTable');
+  return { context, calls, instance, container, close: () => dom.window.close() };
+}
+
+test('description content columns never appear in card mode, regardless of result descriptions', () => {
+  const h = harness();
+  try {
+    const rows = [{ type: 'md-node', summary: 'Card text', descriptionText: 'Description' }];
+    for (const data of [[], rows]) {
+      const cards = h.context.getCanvasTabulatorColumns(true, 'structure', data);
+      assert.equal(cards.some(col => col.title === '内容' || col.field === 'descriptionText' || col.field === 'summary'), false);
+      const descriptions = h.context.getCanvasTabulatorColumns(true, 'description', data);
+      assert.equal(descriptions.filter(col => col.field === 'descriptionText').length, 1);
+    }
+    const anchorRows = [{ rawItem: { type: 'anchor' }, summary: '(1, 2)' }, rows[0]];
+    const columns = h.context.getCanvasTabulatorColumns(true, 'structure', anchorRows);
+    const details = columns.find(col => col.field === 'summary');
+    assert.equal(details.title, '位置 / 时间');
+    assert.equal(details.formatter({ getData: () => ({ rawItem: rows[0], summary: 'Description' }) }), '');
+  } finally { h.close(); }
+});
+
+test('reused tables update their schema when anchors appear beyond the first lazy-load page', () => {
+  const h = harness();
+  try {
+    const rows = Array.from({ length: 55 }, (_, index) => ({ id: `card-${index}`, type: 'temp-section', summary: 'Description' }));
+    h.context.feedCanvasSearchTabulatorData(h.container, rows, 'card', true);
+    assert.equal(h.calls.columns.length, 1);
+    assert.equal(h.calls.columns[0].some(col => col.field === 'summary'), false);
+    const withAnchor = [...rows, { id: 'anchor', type: 'anchor' }];
+    h.context.feedCanvasSearchTabulatorData(h.container, withAnchor, 'card', true);
+    assert.equal(h.calls.columns.length, 2);
+    assert.equal(h.calls.columns[1].some(col => col.field === 'summary'), true);
+    assert.equal(h.calls.data.at(-1).length, 50);
+    h.context.feedCanvasSearchTabulatorData(h.container, withAnchor, 'updated', true);
+    assert.equal(h.calls.columns.length, 2);
+    h.context.feedCanvasSearchTabulatorData(h.container, rows, 'card', true);
+    assert.equal(h.calls.columns.length, 3);
+    assert.equal(h.calls.columns[2].some(col => col.field === 'summary'), false);
+    h.context.searchUiState.activeMode = 'description';
+    h.context.feedCanvasSearchTabulatorData(h.container, rows, 'card', true);
+    assert.equal(h.calls.init.length, 1);
+    h.context.searchUiState.activeMode = 'structure';
+    h.context.feedCanvasSearchTabulatorData(h.container, rows, 'card', true);
+    assert.equal(h.calls.init.length, 2);
+  } finally { h.close(); }
+});
+
+test('empty-area grid follows visible column widths and viewport height without adding data rows', () => {
+  const h = harness();
+  try {
+    const holder = h.container.querySelector('.tabulator-tableholder');
+    const table = holder.querySelector('.tabulator-table');
+    const row = table.querySelector('.tabulator-row');
+    let height = 400;
+    let contentHeight = 76;
+    Object.defineProperties(holder, { clientHeight: { get: () => height }, clientWidth: { get: () => 500 } });
+    Object.defineProperties(table, { offsetTop: { get: () => 0 }, offsetHeight: { get: () => contentHeight } });
+    Object.defineProperty(row, 'offsetHeight', { get: () => 38 });
+    let widths = [38, 300, 110, 52];
+    h.instance.getColumns = () => widths.map(width => ({ isVisible: () => width > 0, getWidth: () => width }));
+    h.context.syncCanvasTabulatorEmptyGrid();
+    const grid = holder.querySelector('.canvas-tabulator-empty-grid');
+    assert.equal(grid.getAttribute('aria-hidden'), 'true');
+    assert.equal(grid.style.top, '76px');
+    assert.equal(grid.style.height, '324px');
+    assert.equal(grid.style.width, '500px');
+    assert.equal(grid.style.getPropertyValue('--canvas-empty-row-height'), '38px');
+    assert.deepEqual([...grid.children].map(el => el.style.left), ['37px', '337px', '447px', '499px']);
+    assert.equal(holder.querySelectorAll('.tabulator-row').length, 1);
+    widths = [38, 420, 0, 52];
+    height = 250;
+    h.context.syncCanvasTabulatorEmptyGrid();
+    assert.equal(grid.style.height, '174px');
+    assert.equal(grid.style.width, '510px');
+    assert.deepEqual([...grid.children].map(el => el.style.left), ['37px', '457px', '509px']);
+    contentHeight = 500;
+    h.context.syncCanvasTabulatorEmptyGrid();
+    assert.equal(holder.querySelector('.canvas-tabulator-empty-grid'), null);
+    assert.equal(holder.querySelectorAll('.tabulator-row').length, 1);
+  } finally { h.close(); }
+});
+
+test('grid continues beside short and overflowing results when columns leave unused viewport width', () => {
+  const h = harness();
+  try {
+    const holder = h.container.querySelector('.tabulator-tableholder');
+    const table = holder.querySelector('.tabulator-table');
+    let contentHeight = 380;
+    let widths = [38, 322, 157, 52];
+    Object.defineProperties(holder, { clientHeight: { get: () => 396 }, clientWidth: { get: () => 1050 } });
+    Object.defineProperties(table, { offsetTop: { get: () => 0 }, offsetHeight: { get: () => contentHeight } });
+    Object.defineProperty(table.firstElementChild, 'offsetHeight', { get: () => 38 });
+    h.instance.getColumns = () => widths.map(width => ({ isVisible: () => true, getWidth: () => width }));
+
+    h.context.syncCanvasTabulatorEmptyGrid();
+    const side = holder.querySelector('.canvas-tabulator-side-grid');
+    const bottom = holder.querySelector('.canvas-tabulator-empty-grid');
+    assert.equal(side.getAttribute('aria-hidden'), 'true');
+    assert.equal(side.style.left, '568px');
+    assert.equal(side.style.width, '482px');
+    assert.equal(side.style.top, '0px');
+    assert.equal(side.style.height, '380px');
+    assert.equal(side.style.getPropertyValue('--canvas-empty-row-height'), '38px');
+    assert.equal(bottom.style.top, '380px');
+    assert.equal(bottom.style.height, '16px');
+
+    contentHeight = 760;
+    holder.scrollTop = 200;
+    h.context.syncCanvasTabulatorEmptyGrid();
+    assert.equal(holder.querySelector('.canvas-tabulator-empty-grid'), null);
+    assert.equal(side.style.height, '760px');
+    assert.equal(side.style.top, '0px');
+    assert.equal(holder.scrollTop, 200);
+
+    widths = [38, 803, 157, 52];
+    h.context.syncCanvasTabulatorEmptyGrid();
+    assert.equal(holder.querySelector('.canvas-tabulator-side-grid'), null);
+    assert.equal(holder.querySelectorAll('.tabulator-row').length, 1);
+  } finally { h.close(); }
+});

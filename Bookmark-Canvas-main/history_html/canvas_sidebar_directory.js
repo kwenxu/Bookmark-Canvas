@@ -4702,8 +4702,62 @@
     return typeof window !== 'undefined' && window.__bookmarkCanvasSearchStateReady === true;
   }
 
-  function collectPinnedDirectoryNodes(directoryNodeDataMap) {
-    const rawKeys = loadPinnedKeys();
+  function buildCurrentDirectoryNodeDataMap() {
+    const map = new Map();
+    const walk = (node) => {
+      if (!node || !node.key) return;
+      map.set(node.key, node);
+      (node.children || []).forEach(walk);
+    };
+    buildDirectoryData().forEach(walk);
+    return map;
+  }
+
+  function getPinnedEntitySnapshot() {
+    const snapshot = {
+      permanentMain: false,
+      permanentCopies: new Set(),
+      tempSections: new Set(),
+      mdNodes: new Set(),
+      cardGroups: new Set(),
+      edges: new Set(),
+      directPins: new Set()
+    };
+    const keys = loadPinnedKeys();
+    if (!keys.length) return snapshot;
+    const { pinnedNodes } = collectPinnedDirectoryNodes(buildCurrentDirectoryNodeDataMap(), keys);
+    const state = getCanvasState();
+    const groupIds = new Set((state && state.mdNodes || [])
+      .filter((node) => node && node.subtype === 'card-group').map((node) => normalizeText(node.id)));
+    pinnedNodes.forEach((node) => {
+      const target = node.target;
+      const kind = normalizeText(target.kind);
+      const pinKind = kind === 'md-node' && (target.subtype === 'card-group' || node.variant === 'card-group-item')
+        ? 'card-group' : kind;
+      if (kind !== 'folder-cluster') snapshot.directPins.add(`${pinKind}:${normalizeText(target.copyId || target.sectionId || target.nodeId || target.edgeId)}`);
+      if (kind === 'permanent-main') snapshot.permanentMain = true;
+      else if (kind === 'permanent-copy') snapshot.permanentCopies.add(normalizeText(target.copyId));
+      else if (kind === 'temp-section') snapshot.tempSections.add(normalizeText(target.sectionId));
+      else if (kind === 'md-node') {
+        const set = target.subtype === 'card-group' || node.variant === 'card-group-item'
+          ? snapshot.cardGroups : snapshot.mdNodes;
+        set.add(normalizeText(target.nodeId));
+      } else if (kind === 'edge') snapshot.edges.add(normalizeText(target.edgeId));
+      else if (kind === 'folder-cluster') {
+        (target.sectionIds || []).forEach((id) => snapshot.tempSections.add(normalizeText(id)));
+        (target.copyIds || []).forEach((id) => snapshot.permanentCopies.add(normalizeText(id)));
+        (target.edgeIds || []).forEach((id) => snapshot.edges.add(normalizeText(id)));
+        (target.nodeIds || []).forEach((id) => {
+          const key = normalizeText(id);
+          (groupIds.has(key) ? snapshot.cardGroups : snapshot.mdNodes).add(key);
+        });
+        if (target.hasPermanentMain) snapshot.permanentMain = true;
+      }
+    });
+    return snapshot;
+  }
+
+  function collectPinnedDirectoryNodes(directoryNodeDataMap, rawKeys = loadPinnedKeys()) {
     const pinnedNodes = [];
     const validKeys = [];
     let hasStaleKeys = false;
@@ -4711,6 +4765,7 @@
       let node = directoryNodeDataMap.get(key);
       if (!node) {
         const cleanKey = normalizeText(key);
+        let bestScore = 0;
         for (const candidate of directoryNodeDataMap.values()) {
           const tgt = candidate && candidate.target;
           if (!tgt || candidate.placeholder) continue;
@@ -4718,15 +4773,13 @@
           const nId = normalizeText(tgt.nodeId);
           const eId = normalizeText(tgt.edgeId);
           const cId = normalizeText(tgt.copyId);
-          if (
-            (sId && (cleanKey === sId || cleanKey.endsWith(`-${sId}`) || cleanKey.includes(`-${sId}-`))) ||
-            (nId && (cleanKey === nId || cleanKey.endsWith(`-${nId}`) || cleanKey.includes(`-${nId}-`))) ||
-            (eId && (cleanKey === eId || cleanKey.endsWith(`-${eId}`) || cleanKey.includes(`-${eId}-`))) ||
-            (cId && (cleanKey === cId || cleanKey.endsWith(`-${cId}`) || cleanKey.includes(`-${cId}-`))) ||
-            (tgt.kind === 'permanent-main' && (cleanKey === 'permanent-main' || cleanKey === 'folder-permanent'))
-          ) {
+          const ids = [sId, nId, eId, cId].filter(Boolean);
+          if (tgt.kind === 'permanent-main') ids.push('permanent-main', 'perm-main');
+          const score = ids.reduce((best, id) => Math.max(best,
+            cleanKey === id || cleanKey.endsWith(`-${id}`) ? id.length : 0), 0);
+          if (score > bestScore) {
             node = candidate;
-            break;
+            bestScore = score;
           }
         }
       }
@@ -9119,6 +9172,7 @@
     init,
     refresh,
     isEntityPinned,
+    getPinnedEntitySnapshot,
     toggleEntityPin,
     findDirectoryNodeByTarget,
     resolveAreaSearchScope,

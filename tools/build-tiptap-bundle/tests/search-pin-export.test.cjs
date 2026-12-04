@@ -1,0 +1,345 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const { JSDOM } = require('jsdom');
+
+const historyRoot = path.resolve(__dirname, '../../../Bookmark-Canvas-main/history_html');
+const searchSource = fs.readFileSync(path.join(historyRoot, 'search/search.js'), 'utf8');
+const directorySource = fs.readFileSync(path.join(historyRoot, 'canvas_sidebar_directory.js'), 'utf8');
+const storageSource = fs.readFileSync(path.join(historyRoot, 'storageBCS/storageBCS_core.js'), 'utf8');
+const canvasSource = fs.readFileSync(path.join(historyRoot, 'bookmark_canvas_module.js'), 'utf8');
+const pinKey = 'bcs:sidebar:directory_pinned_keys';
+
+function extract(source, name) {
+  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+  const end = source.indexOf('\n}', start);
+  assert.ok(start >= 0 && end >= 0, name);
+  return source.slice(start, end + 2);
+}
+
+function createHarness() {
+  const dom = new JSDOM('<!doctype html>', { url: 'https://canvas.test/' });
+  const { window } = dom;
+  const state = { tempSections: [], mdNodes: [], edges: [], permanentLayout: {} };
+  window.CanvasModule = { CanvasState: state };
+  const context = vm.createContext({
+    window, document: window.document, localStorage: window.localStorage,
+    console, structuredClone, Set, Map, URL,
+    currentLang: 'zh_CN', CanvasState: state, NOTE_COLOR_DEFAULT: 'yellow',
+    searchUiState: { activeMode: 'bookmark', query: '示例', areaSearchScope: null },
+    copies: [], excluded: new Set(), jsonFields: new Set(['locations']), jsonMode: 'rich',
+    getPermanentCopyShellsForSearch: () => context.copies,
+    getPermanentCopySearchDisplayIndex: (copy, index) => copy.displayIndex || index + 2,
+    getActiveFullscreenSearchScopeForFiltering: () => null,
+    getSearchExportTableExcludedColsSet: () => context.excluded,
+    getSearchExportMdHtmlColorEnabled: () => false,
+    getSearchExportGridMdFieldsSet: () => new Set(['locations']),
+    getSearchExportJsonMode: () => context.jsonMode,
+    getSearchExportJsonFieldsSet: () => context.jsonFields,
+    extractSearchItemTagsSummary: () => '', extractSearchItemNotesSummary: () => '',
+    formatSearchItemMarkdownTitleWithNoteColor: (entry, title) => title,
+    buildSearchBookmarkPayload: item => ({ title: item.title, url: item.url, type: 'bookmark' }),
+    TEMP_SECTION_BUILD_YIELD_EVERY: 50, yieldToMainThread: async () => {},
+    isCanvasSearchSelectionModeActive: () => false,
+    hideSearchExportConfigPopover: () => {}, hideTempSectionBubble: () => {},
+    hideSearchResultsPanel: () => {}, showCanvasToastSafe: () => {},
+    getCanvasViewportCenterForTemp: () => ({ x: 0, y: 0 }),
+    locateNewlyCreatedMdNode: async () => {},
+  });
+  vm.runInContext(directorySource, context);
+  const names = [
+    'getSearchExportSnapshot', 'getSearchExportScopeLabel',
+    'getCanvasBookmarkBrowseScopeForFiltering',
+    'extractSearchItemLocationDetails', 'extractSearchItemLocationsSummary',
+    'extractSearchItemPathSummary', 'extractSearchItemMetadataSnapshot',
+    'getActiveTableExportDataColumns', 'formatTableRowCellPlainText',
+    'formatTableRowCellCsvText', 'escapeMarkdownTableCellText',
+    'escapeMarkdownLinkTitleText', 'escapeCsvCellText', 'buildSearchMarkdownHeaderLines',
+    'isSearchResultFolderCandidate', 'buildSearchTableMarkdown', 'buildSearchTableCsv',
+    'buildSearchGridMarkdownList', 'attachSearchMetaToJsonPayloadItem',
+    'buildSearchExportJsonProtocol', 'handleSearchExportAction',
+  ];
+  vm.runInContext(`let isSearchExportActionInProgress = false;\n${names.map(name => extract(searchSource, name)).join('\n')}`, context);
+  context.canvasSearchTabulatorInstance = {
+    getColumns: () => ['title', 'locations'].map(field => ({
+      getField: () => field, getDefinition: () => ({ title: field === 'title' ? '标题' : '位置' }),
+    })),
+  };
+  state.tempSections.push(
+    { id: 'first', title: '栏目一', label: '1', x: 0, y: 0, width: 100, height: 100, items: [] },
+    { id: 'second', title: '栏目二', label: '2', x: 200, y: 0, width: 100, height: 100, items: [] }
+  );
+  const row = {
+    id: 'bookmark', type: 'bookmark-item', title: '示例书签', url: 'https://example.com',
+    locations: [
+      { source: 'temporary', sectionId: 'first', label: '1', title: '栏目一' },
+      { source: 'temporary', sectionId: 'second', label: '2', title: '栏目二' },
+    ],
+  };
+  return {
+    context, state, row, window,
+    pin: keys => window.localStorage.setItem(pinKey, JSON.stringify(keys)),
+    close: () => window.close(),
+    protocolContext: (entry = row) => ({
+      isZh: true, query: '示例', title: '搜索结果', tempItems: [entry],
+      visualRows: [entry], metaSourceMap: new WeakMap(),
+    }),
+  };
+}
+
+test('grid, table Markdown and CSV preserve each location pin and refresh without rendering the panel', () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    const input = structuredClone(row);
+    harness.pin(['temp-first']);
+    const outputs = [context.buildSearchGridMarkdownList([row], true),
+      context.buildSearchTableMarkdown([row], true), context.buildSearchTableCsv([row], true)];
+    outputs.forEach(output => {
+      assert.match(output, /📌 1 栏目一, 2 栏目二/);
+      assert.doesNotMatch(output, /📌 2 栏目二/);
+    });
+    harness.pin(['temp-second']);
+    assert.match(context.buildSearchTableCsv([row], true), /1 栏目一, 📌 2 栏目二/);
+    assert.deepEqual(row, input);
+    assert.deepEqual(JSON.parse(harness.window.localStorage.getItem(pinKey)), ['temp-second']);
+    context.excluded.add('locations');
+    assert.doesNotMatch(context.buildSearchTableMarkdown([row], true), /📌|栏目一/);
+    assert.doesNotMatch(context.buildSearchTableCsv([row], true), /📌|栏目一/);
+    assert.doesNotMatch(context.buildSearchGridMarkdownList([row], true, { fieldsSet: new Set() }), /📌|栏目一/);
+  } finally { harness.close(); }
+});
+
+test('permanent main and copies keep independent pin states and grid/table share their locations', () => {
+  const harness = createHarness();
+  try {
+    const { context } = harness;
+    context.copies = [{ copyId: 'copy-with-hyphens', displayIndex: 2 }];
+    harness.window.localStorage.setItem('bcs:perm:copies', JSON.stringify([{ id: 'copy-with-hyphens', displayIndex: 2 }]));
+    harness.pin(['permanent-copy-copy-with-hyphens']);
+    const entry = { id: 'permanent-bookmark', source: 'permanent', title: '永久书签', url: 'https://example.com' };
+    const snapshot = context.getSearchExportSnapshot();
+    const details = Array.from(context.extractSearchItemLocationDetails(entry, snapshot), location => ({ ...location }));
+    assert.deepEqual(details.map(location => [location.copyId, location.directoryPinned]), [[null, false], ['copy-with-hyphens', true]]);
+    assert.match(context.buildSearchGridMarkdownList([entry], true), /#A 永久栏目, 📌 #B 永久栏目/);
+    const tableRow = { ...entry, rawItem: entry, locations: details.map(location => ({
+      source: location.source, copyId: location.copyId,
+      label: location.copyId ? '#B' : '#A', title: '永久栏目',
+    })) };
+    assert.deepEqual(Array.from(context.extractSearchItemLocationsSummary(tableRow, { includePin: true, exportSnapshot: snapshot })),
+      Array.from(context.extractSearchItemLocationsSummary(entry, { includePin: true, exportSnapshot: snapshot })));
+    assert.equal(context.extractSearchItemLocationDetails(tableRow, snapshot).length, 2);
+    harness.pin(['permanent-main']);
+    assert.match(context.buildSearchTableCsv([tableRow], true), /📌 #A 永久栏目, #B 永久栏目/);
+  } finally { harness.close(); }
+});
+
+test('one export reads pin state once for many rows and uses a detached scope snapshot', () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    harness.pin(['temp-first']);
+    const directory = harness.window.CanvasSidebarDirectory;
+    const original = directory.getPinnedEntitySnapshot;
+    let reads = 0;
+    directory.getPinnedEntitySnapshot = () => { reads += 1; return original(); };
+    context.searchUiState.areaSearchScope = {
+      kind: 'rect', id: 'anchor-1', source: 'anchor', label: '研究区域',
+      memberIds: ['first'], rectSnapshot: { x: 0, y: 0, width: 300, height: 200 },
+    };
+    const snapshot = context.getSearchExportSnapshot();
+    context.searchUiState.areaSearchScope.memberIds.push('second');
+    context.searchUiState.areaSearchScope.rectSnapshot.x = 500;
+    harness.pin(['temp-second']);
+    const markdown = context.buildSearchTableMarkdown(Array(100).fill(row), true, { exportSnapshot: snapshot });
+    assert.equal(reads, 1);
+    assert.match(markdown, /搜索范围: 研究区域/);
+    assert.match(markdown, /📌 1 栏目一, 2 栏目二/);
+    assert.deepEqual(Array.from(snapshot.scope.memberIds), ['first']);
+    assert.equal(snapshot.scope.rectSnapshot.x, 0);
+    context.buildSearchTableCsv(Array(100).fill(row), true);
+    assert.equal(reads, 2);
+  } finally { harness.close(); }
+});
+
+test('nested directory pins and pinned buckets mark hosts, while pinning a card group does not mark its children', () => {
+  const harness = createHarness();
+  try {
+    const { context, row, state } = harness;
+    state.mdNodes.push({ id: 'outer-group', subtype: 'card-group', label: 'Group', x: -10, y: -10, width: 150, height: 150 });
+    const target = harness.window.CanvasSidebarDirectory.findDirectoryNodeByTarget('temp-section', 'first');
+    assert.match(target.key, /group-/);
+    harness.pin([target.key]);
+    assert.match(context.buildSearchGridMarkdownList([row], true), /📌 1 栏目一, 2 栏目二/);
+    harness.pin(['card-group-item-outer-group']);
+    assert.doesNotMatch(context.buildSearchTableCsv([row], true), /📌/);
+    state.tempSections.forEach(section => { section.label = 'A-1'; section.tempKind = 'regular'; });
+    harness.pin(['temp-split-bucket-A']);
+    const details = context.extractSearchItemLocationDetails(row);
+    assert.equal(details[0].directoryPinned, true);
+    assert.equal(details[1].directoryPinned, true);
+  } finally { harness.close(); }
+});
+
+test('domain exports retain independently pinned locations alongside their aggregate counts', () => {
+  const harness = createHarness();
+  try {
+    harness.pin(['temp-second']);
+    const domain = { ...harness.row, type: 'domain-group', domain: 'example.com', count: 4, groupLevel: 'root' };
+    const markdown = harness.context.buildSearchGridMarkdownList([domain], true);
+    assert.match(markdown, /书签数: 4 个/);
+    assert.match(markdown, /位置: 1 栏目一, 📌 2 栏目二/);
+  } finally { harness.close(); }
+});
+
+test('scoped Markdown and CSV include scope while global output keeps its existing shape', () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    context.searchUiState.areaSearchScope = { kind: 'folder-cluster', id: 'folder-pinned', source: 'directory' };
+    assert.match(context.buildSearchGridMarkdownList([row], true), /搜索范围: 置顶/);
+    assert.match(context.buildSearchTableCsv([row], false), /Search Scope\r\n.*Pinned$/);
+    context.searchUiState.areaSearchScope.label = '范围,"甲"\n乙';
+    const csv = context.buildSearchTableCsv([row], true);
+    assert.match(csv, /搜索范围\r\n/);
+    assert.match(csv, /"范围,""甲"" 乙"$/);
+    assert.equal(csv.split('\r\n').length, 2);
+    context.searchUiState.areaSearchScope = null;
+    context.getActiveFullscreenSearchScopeForFiltering = () => ({ kind: 'temp', id: 'first', label: '栏目一' });
+    assert.match(context.buildSearchTableMarkdown([row], false), /Search Scope: 栏目一/);
+    context.getActiveFullscreenSearchScopeForFiltering = () => null;
+    assert.doesNotMatch(context.buildSearchTableCsv([row], true), /搜索范围/);
+    assert.doesNotMatch(context.buildSearchGridMarkdownList([row], true), /搜索范围/);
+  } finally { harness.close(); }
+});
+
+test('rich JSON adds structured locations and local scope, native JSON and field exclusions remain compatible', async () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    harness.pin(['temp-first']);
+    context.searchUiState.areaSearchScope = { kind: 'folder-cluster', id: 'folder-pinned', source: 'directory', label: '置顶' };
+    const rich = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.deepEqual(Array.from(rich.items[0].searchMeta.locations), ['1 栏目一', '2 栏目二']);
+    assert.deepEqual(Array.from(rich.items[0].searchMeta.locationDetails, location => location.directoryPinned), [true, false]);
+    assert.equal(rich.items[0].searchMeta.locationDetails[0].sectionId, 'first');
+    assert.equal(rich.searchMeta.scope.source, 'directory');
+    assert.equal(rich.searchMeta.query, '示例');
+    assert.equal(rich.items[0].pinned, undefined);
+    context.jsonFields.clear();
+    const excluded = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.equal(excluded.items[0].searchMeta, undefined);
+    assert.equal(excluded.searchMeta.scope.id, 'folder-pinned');
+    context.jsonMode = 'native';
+    const native = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.equal(native.searchMeta, undefined);
+    assert.equal(native.items[0].searchMeta, undefined);
+    assert.deepEqual(JSON.parse(harness.window.localStorage.getItem(pinKey)), ['temp-first']);
+    assert.equal(row.pinned, undefined);
+  } finally { harness.close(); }
+});
+
+test('protocol bridge preserves rich item metadata and scope survives the bridge normalization', async () => {
+  const harness = createHarness();
+  try {
+    const { context } = harness;
+    const sourcesStart = canvasSource.indexOf('const SPECIAL_TEMP_SOURCE_SET =');
+    vm.runInContext([
+      canvasSource.slice(sourcesStart, canvasSource.indexOf('\n', sourcesStart)),
+      extract(canvasSource, '__cloneCanvasProtocolJson'),
+      extract(canvasSource, '__normalizePositiveInt'),
+    ].join('\n'), context);
+    vm.runInContext(storageSource, context);
+    assert.equal(typeof harness.window.CanvasProtocolBridge.buildTempSectionJsonProtocol, 'function');
+    harness.pin(['temp-second']);
+    context.searchUiState.areaSearchScope = { kind: 'temp', id: 'second', source: 'directory', label: '栏目二' };
+    const result = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.equal(result.format, 'bookmark-canvas-section');
+    assert.equal(result.items[0].searchMeta.locationDetails[1].directoryPinned, true);
+    assert.equal(result.searchMeta.scope.id, 'second');
+    context.__normalizeCanvasRichHtml = value => value;
+    context.__coerceDescriptionSourceToHtml = value => value;
+    const restored = context.__buildRuntimeTempSectionFromProtocol(result, {
+      sectionId: 'imported', color: '#123456', colorLocked: true,
+    });
+    assert.equal(restored.items[0].searchMeta.locationDetails[1].directoryPinned, true);
+    assert.equal(restored.pinned, false);
+    assert.deepEqual(JSON.parse(harness.window.localStorage.getItem(pinKey)), ['temp-second']);
+  } finally { harness.close(); }
+});
+
+test('creating special sections passes bookmark content without inheriting directory pins', async () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    harness.pin(['temp-first']);
+    const tempItems = [{ title: row.title, url: row.url }];
+    context.collectBookmarkExportTargetContext = async () => ({ visualRows: [row], tempItems, title: '搜索结果' });
+    let createdItems;
+    context.createTempSectionFromSearchResults = async items => { createdItems = items; };
+    await context.handleSearchExportAction('create-special');
+    assert.equal(createdItems, tempItems);
+    assert.deepEqual(createdItems, [{ title: row.title, url: row.url }]);
+    assert.deepEqual(JSON.parse(harness.window.localStorage.getItem(pinKey)), ['temp-first']);
+  } finally { harness.close(); }
+});
+
+test('creating blank cards uses the same pin and scope output in both views without pinning new entities', async () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    harness.pin(['temp-first']);
+    context.searchUiState.areaSearchScope = { kind: 'temp', id: 'first', source: 'directory', label: '栏目一' };
+    const captured = [];
+    harness.window.CanvasModule.createMdNode = async (positionX, positionY, markdown, options) => {
+      captured.push({ markdown, options });
+      return 'created';
+    };
+    for (const isTableView of [false, true]) {
+      context.collectBookmarkExportTargetContext = async () => ({
+        visualRows: [row], tempItems: [], isTableView, query: '示例', title: '搜索结果', totalMatchedCount: 1,
+      });
+      await context.handleSearchExportAction('create-blank-card');
+    }
+    assert.equal(captured.length, 2);
+    captured.forEach(({ markdown, options }) => {
+      assert.match(markdown, /搜索范围: 栏目一/);
+      assert.match(markdown, /📌 1 栏目一, 2 栏目二/);
+      assert.equal(options && options.pinned, undefined);
+    });
+    assert.deepEqual(JSON.parse(harness.window.localStorage.getItem(pinKey)), ['temp-first']);
+  } finally { harness.close(); }
+});
+
+test('copy and download actions preserve pin details and scope across both views and all formats', async () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    harness.pin(['temp-second']);
+    context.searchUiState.areaSearchScope = { kind: 'rect', id: 'anchor', label: '研究范围', source: 'anchor' };
+    const outputs = [];
+    context.copySearchExportText = async text => { outputs.push(text); return true; };
+    context.downloadSearchExportTextFile = async text => { outputs.push(text); return true; };
+    context.formatSearchExportTimestampForFilename = () => 'test';
+    for (const isTableView of [false, true]) {
+      context.collectBookmarkExportTargetContext = async () => ({
+        ...harness.protocolContext(), isTableView, totalMatchedCount: 1,
+      });
+      for (const action of ['copy-md', 'export-md', 'copy-json', 'export-json', ...(isTableView ? ['copy-csv', 'export-csv'] : [])]) {
+        await context.handleSearchExportAction(action);
+        const output = outputs.at(-1);
+        if (action.endsWith('json')) {
+          const payload = JSON.parse(output);
+          assert.equal(payload.items[0].searchMeta.locationDetails[1].directoryPinned, true);
+          assert.equal(payload.searchMeta.scope.source, 'anchor');
+        } else {
+          assert.match(output, /1 栏目一, 📌 2 栏目二/);
+          assert.match(output, /研究范围/);
+        }
+      }
+    }
+    assert.equal(outputs.length, 10);
+  } finally { harness.close(); }
+});

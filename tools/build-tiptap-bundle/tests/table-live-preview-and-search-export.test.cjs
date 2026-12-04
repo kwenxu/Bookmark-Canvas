@@ -212,6 +212,8 @@ test('search export: CSV url exclusion, independent MD/CSV storage, aligned note
   const run = code => new vm.Script(code).runInContext(ctx);
 
   const fns = [
+    'getSearchExportSnapshot',
+    'getSearchExportScopeLabel',
     'resolveSearchExportMdColorStyle',
     'getSearchExportTableScopeKey',
     'getSearchExportTableExcludedColsSet',

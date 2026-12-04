@@ -1180,6 +1180,30 @@ body.header-dock-bottom .search-results-panel.view-table .search-panel-resize-ha
     color: var(--text-primary) !important;
 }
 
+.canvas-tabulator-empty-grid,
+.canvas-tabulator-side-grid {
+    position: absolute;
+    left: 0;
+    pointer-events: none;
+    background-image: repeating-linear-gradient(to bottom,
+        transparent 0,
+        transparent calc(var(--canvas-empty-row-height, 38px) - 1px),
+        var(--border-color, rgba(0, 0, 0, 0.06)) calc(var(--canvas-empty-row-height, 38px) - 1px),
+        var(--border-color, rgba(0, 0, 0, 0.06)) var(--canvas-empty-row-height, 38px));
+}
+
+.canvas-tabulator-side-grid {
+    box-sizing: border-box;
+    border-left: 1px solid var(--border-color, rgba(0, 0, 0, 0.05));
+}
+
+.canvas-tabulator-empty-grid > span {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-left: 1px solid var(--border-color, rgba(0, 0, 0, 0.05));
+}
+
 .tabulator.canvas-search-tabulator .tabulator-row {
     background-color: var(--bg-elevated, #ffffff) !important;
     border-bottom: 1px solid var(--border-color, rgba(0, 0, 0, 0.06)) !important;
@@ -1219,6 +1243,11 @@ body.header-dock-bottom .search-results-panel.view-table .search-panel-resize-ha
 
 .tabulator.canvas-search-tabulator .tabulator-cell:last-child {
     border-right: none !important;
+}
+
+.tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="pinned"] {
+    justify-content: center !important;
+    padding: 0 !important;
 }
 
 /* 序号列单元格专用严格居中 */
@@ -4417,6 +4446,50 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.canvas-search-pinned-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.canvas-search-pinned-title-row > .search-result-title {
+    flex: 1;
+    min-width: 0;
+}
+
+.canvas-search-pin-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    inline-size: 16px;
+    block-size: 22px;
+    font-size: 12px;
+    pointer-events: none;
+}
+
+.canvas-search-pin-indicator,
+.canvas-search-location-pin {
+    color: #a16207;
+}
+
+[data-theme="dark"] .canvas-search-pin-indicator,
+[data-theme="dark"] .canvas-search-location-pin {
+    color: #eab308;
+}
+
+.canvas-search-location-pin {
+    display: inline-block;
+    margin-inline-end: 4px;
+    font-size: 10px;
+}
+
+.canvas-search-location-pin[hidden],
+.canvas-search-pin-indicator[hidden] {
+    display: none;
 }
 
 .search-result-item.bookmark-group .search-result-title,
