@@ -98,9 +98,11 @@
                         if (savedAt > (internalCache.peerLatestSavedAt || 0)) {
                             internalCache.peerLatestSavedAt = savedAt;
                         }
+                        dispatchStatsUpdatedEvent();
                     }
                 } else if (data.type === 'stats-snapshot-cleared') {
                     internalCache.staleByPeer = true;
+                    dispatchStatsUpdatedEvent();
                 }
             });
             statsBroadcastChannel = channel;
@@ -338,7 +340,6 @@
                 if (!v || v.transition === 'reload' || v.transition === 'auto_subframe') continue;
                 const vt = Number(v.visitTime);
                 if (!(vt > 0) || !Number.isFinite(vt)) continue;
-                if (safeMinTime > 0 && vt < safeMinTime) continue;
 
                 const rawVisitId = v.visitId;
                 const visitId = (rawVisitId !== undefined && rawVisitId !== null && String(rawVisitId) !== '' && String(rawVisitId) !== '0')
@@ -379,6 +380,7 @@
         const recordValidVisit = (v) => {
             const clampedTime = Math.min(Number(v.visitTime), anchorTime);
             if (!(clampedTime > 0) || !Number.isFinite(clampedTime)) return;
+            if (clampedTime < safeMinTime) return;
             const dayNum = Math.max(0, getDayNum(clampedTime));
             let tuple = dayBuckets.get(dayNum);
             if (!tuple) {
@@ -2585,6 +2587,8 @@
      * 释放内存引用（搜索面板关闭 10 分钟后 GC 彻底回收）
      */
     function releaseMemory() {
+        visitWindowCache.clear();
+        visitWindowSource = null;
         if (internalCache.idleUnloadTimer) {
             clearTimeout(internalCache.idleUnloadTimer);
             internalCache.idleUnloadTimer = null;
@@ -2611,6 +2615,8 @@
      * 彻底清空缓存（包含删除 IndexedDB 存储）
      */
     function clearCache() {
+        visitWindowCache.clear();
+        visitWindowSource = null;
         if (internalCache.idleUnloadTimer) {
             clearTimeout(internalCache.idleUnloadTimer);
             internalCache.idleUnloadTimer = null;
@@ -3054,7 +3060,75 @@
         return computeFolderAggregatedStats(childBookmarks, { urlMap: statsMap });
     }
 
+    // Window projections are separate from lifetime totals. The map identity
+    // changes on reconciliation, which also invalidates cached windows.
+    let visitWindowCache = new Map();
+    let visitWindowSource = null;
+    function visitWindowKey(bounds) {
+        if (visitWindowSource !== internalCache.urlMap) {
+            visitWindowSource = internalCache.urlMap;
+            visitWindowCache = new Map();
+        }
+        return `${bounds.start}:${bounds.end}:${getDayNum(Date.now())}:${internalCache.lastSyncTime}`;
+    }
+    function getCachedVisitWindow(bounds) {
+        if (!bounds || internalCache.staleByPeer) return null;
+        const key = visitWindowKey(bounds);
+        return visitWindowCache.get(key)?.value || null;
+    }
+    async function ensureVisitWindow(bounds) {
+        if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.start >= bounds.end || bounds.start % DAY_MS !== 0 || bounds.end % DAY_MS !== 0) throw new Error('invalid-visit-window');
+        if (!(internalCache.urlMap instanceof Map) || internalCache.staleByPeer) await ensureMemoryLoaded({ awaitSync: true });
+        const anchorTime = Date.now();
+        // Older buckets have been rolled into undated totals; never label that
+        // information loss as zero visits for an arbitrary historical interval.
+        const earliest = getArchiveCutoffDay(anchorTime) * DAY_MS;
+        if (bounds.start < earliest) {
+            const error = new Error('visit-window-out-of-range');
+            error.details = { start: bounds.start, end: bounds.end, earliest };
+            throw error;
+        }
+        const key = visitWindowKey(bounds);
+        const cached = visitWindowCache.get(key);
+        if (cached) return cached.value || cached.promise;
+        const cache = visitWindowCache;
+        const source = internalCache.urlMap;
+        const buckets = internalCache.recentDayBuckets;
+        if (!(source instanceof Map) || !(buckets instanceof Map)) throw new Error('visit-window-unavailable');
+        // Bounds represent date labels in the ledger, not a local-time slice
+        // through a UTC bucket. Every selected day is counted in full.
+        const promise = (async () => {
+            const counts = new Map();
+            let scanned = 0;
+            for (const [day, entries] of buckets) {
+                if (day < bounds.start / DAY_MS || day >= bounds.end / DAY_MS) continue;
+                for (const [url, tuple] of entries) {
+                    if (source.has(url)) counts.set(url, (counts.get(url) || 0) + Number(tuple[0] || 0));
+                    if (++scanned % 5000 === 0) await yieldToMainThread();
+                }
+            }
+            if (internalCache.urlMap !== source || internalCache.staleByPeer) throw new Error('visit-window-stale');
+            const urlMap = new Map();
+            for (const [url, stats] of source) {
+                // Last-visited remains the lifetime latest visit, independently
+                // of the count window (including when the selected count is 0).
+                urlMap.set(url, { ...stats, visitCount: counts.get(url) || 0 });
+            }
+            const value = { urlMap, start: bounds.start, end: bounds.end };
+            return value;
+        })();
+        cache.set(key, { promise });
+        try {
+            const value = await promise;
+            cache.set(key, { value });
+            while (cache.size > 3) cache.delete(cache.keys().next().value);
+            return value;
+        } catch (error) { cache.delete(key); throw error; }
+    }
+
     const HistoryStatsService = {
+        ensureVisitWindow,
+        getCachedVisitWindow,
         normalizeHistoryUrl,
         getProtoAgnosticUrl: normalizeHistoryUrl,
         extractHostname,
@@ -3070,7 +3144,7 @@
         computeFolderAggregatedStats,
         getDomainStats,
         performIncrementalDeltaSync,
-        isCacheReady: () => !!(internalCache.urlMap instanceof Map),
+        isCacheReady: () => !!(internalCache.urlMap instanceof Map) && !internalCache.staleByPeer,
         touchMemory,
         releaseMemory,
         clearCache

@@ -15554,6 +15554,10 @@ function performSearch(query) {
     const normalizedQuery = String(query || '').trim().toLowerCase();
     if (!normalizedQuery) {
         mainSearchRenderSeq += 1;
+        if (currentView === 'canvas' && typeof searchUiState !== 'undefined' && (searchUiState.areaSearchScope || (window.CanvasSearchFilters && window.CanvasSearchFilters.active()))) {
+            searchCanvasAndRender('', { source: 'input' });
+            return;
+        }
         hideSearchResultsPanel();
         if (typeof clearCanvasSearchHighlight === 'function') {
             clearCanvasSearchHighlight();

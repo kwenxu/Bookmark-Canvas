@@ -52,7 +52,7 @@ function harness() {
     },
   });
   vm.runInContext(['getCanvasTabulatorColumns', 'getCanvasTabulatorActiveModeKey', 'getCanvasTabulatorLayoutMode',
-    'getCanvasTabulatorColumnSchemaKey', 'feedCanvasSearchTabulatorData', 'syncCanvasTabulatorEmptyGrid'].map(extract).join('\n'), context);
+    'getCanvasTabulatorPromotedField', 'getCanvasTabulatorColumnSchemaKey', 'feedCanvasSearchTabulatorData', 'syncCanvasTabulatorEmptyGrid'].map(extract).join('\n'), context);
   const container = dom.window.document.getElementById('canvasSearchTabulatorTable');
   return { context, calls, instance, container, close: () => dom.window.close() };
 }
@@ -172,5 +172,73 @@ test('grid continues beside short and overflowing results when columns leave unu
     h.context.syncCanvasTabulatorEmptyGrid();
     assert.equal(holder.querySelector('.canvas-tabulator-side-grid'), null);
     assert.equal(holder.querySelectorAll('.tabulator-row').length, 1);
+  } finally { h.close(); }
+});
+
+test('query columns move temporarily beside title and never overwrite the saved layout', () => {
+  const h = harness();
+  try {
+    const saved = ['note', 'title', 'url', 'tags', 'dateAdded', 'visitCount', 'lastVisitTime'];
+    const writes = [];
+    Object.assign(h.context, {
+      isReorderingIndexGuard: false,
+      getSavedTabulatorColumnOrder: () => saved,
+      saveTabulatorColumnOrder: (mode, fields) => writes.push(Array.from(fields)),
+      isCanvasTimeSearchQuery: q => q === '@最近',
+      isCanvasClickSearchQuery: q => q === '@热度',
+      isCanvasHistorySearchQuery: q => q === '@创建',
+      NOTE_BROWSER_ROOT_QUERIES: new Set(['*', '{*}']),
+    });
+    vm.runInContext(['isCanvasTagSearchQuery', 'getCanvasNoteSearchNeedle', 'isCanvasNoteSearchQuery',
+      'applyTabulatorColumnOrder', 'ensureCanvasTabulatorIndexColumnFirst'].map(extract).join('\n'), h.context);
+    h.context.searchUiState.activeMode = 'bookmark';
+    const columns = ['index', 'title', 'url', 'tags', 'note', 'dateAdded', 'lastVisitTime', 'visitCount'].map(field => ({ field }));
+    for (const [query, field] of [['@最近', 'lastVisitTime'], ['@热度', 'visitCount'], ['@创建', 'dateAdded'],
+      ['#', 'tags'], ['#黄色', 'tags'], ['{#}标签', 'tags'], ['*', 'note'], ['*笔记', 'note'], ['{*}笔记', 'note']]) {
+      h.context.searchUiState.query = query;
+      const ordered = h.context.applyTabulatorColumnOrder(columns, 'bookmark');
+      const fields = Array.from(ordered, c => c.field);
+      assert.equal(fields[0], 'index');
+      assert.equal(fields[fields.indexOf('title') + 1], field, query);
+      assert.equal(columns[1].field, 'title', 'original definitions remain unchanged');
+      h.context.ensureCanvasTabulatorIndexColumnFirst({ getColumns: () => ordered.map(c => ({ getField: () => c.field })) }, 'bookmark');
+    }
+    assert.equal(writes.length, 0);
+    h.context.searchUiState.query = 'ordinary';
+    assert.deepEqual(Array.from(h.context.applyTabulatorColumnOrder(columns, 'bookmark'), c => c.field), ['index', ...saved]);
+    h.context.ensureCanvasTabulatorIndexColumnFirst({ getColumns: () => columns.map(c => ({ getField: () => c.field })) }, 'bookmark');
+    assert.equal(writes.length, 1, 'ordinary manual layout still persists');
+    for (const mode of ['structure', 'description']) {
+      h.context.searchUiState.activeMode = mode;
+      h.context.searchUiState.query = '#yellow';
+      assert.equal(h.context.getCanvasTabulatorPromotedField(), null, 'commands remain literal in other modes');
+    }
+  } finally { h.close(); }
+});
+
+test('reused bookmark tables update columns when entering, switching and leaving tag/note searches', () => {
+  const h = harness();
+  try {
+    Object.assign(h.context, {
+      isCanvasTagSearchQuery: q => q.startsWith('#'),
+      isCanvasNoteSearchQuery: q => q.startsWith('*'),
+      getSavedTabulatorColumnOrder: () => null,
+    });
+    vm.runInContext(extract('applyTabulatorColumnOrder'), h.context);
+    h.context.searchUiState.activeMode = 'bookmark';
+    h.context.canvasSearchTabulatorActiveMode = 'bookmark';
+    h.instance.options.layout = h.context.getCanvasTabulatorLayoutMode('bookmark');
+    const rows = [{ id: 'a', type: 'bookmark-item', nodeType: 'bookmark', title: 'A', url: 'https://example.com' }];
+    for (const [query, expected] of [['ordinary', null], ['#yellow', 'tags'], ['*note', 'note'], ['ordinary', null]]) {
+      h.context.searchUiState.query = query;
+      h.context.feedCanvasSearchTabulatorData(h.container, rows, query, true);
+      const fields = Array.from(h.calls.columns.at(-1), c => c.field);
+      if (expected) assert.equal(fields[fields.indexOf('title') + 1], expected);
+      else assert.notEqual(fields[fields.indexOf('title') + 1], 'note');
+    }
+    assert.equal(h.calls.columns.length, 4);
+    h.context.feedCanvasSearchTabulatorData(h.container, rows, 'ordinary', true);
+    assert.equal(h.calls.columns.length, 4, 'unchanged layout is reused');
+    assert.equal(h.calls.init.length, 0);
   } finally { h.close(); }
 });

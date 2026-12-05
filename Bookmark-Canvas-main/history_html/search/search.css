@@ -8665,3 +8665,142 @@ body.header-dock-bottom .search-history-section .search-history-empty {
     background: rgba(255, 255, 255, 0.08);
     border-color: rgba(255, 255, 255, 0.14);
 }
+/* Search filters share the create/export bubble's controls and spacing. */
+.canvas-search-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--border-color, #8888);
+    border-radius: 7px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 12.5px;
+}
+.canvas-search-filter-btn:hover,
+.canvas-search-filter-btn.active,
+.canvas-search-filter-btn[aria-expanded="true"] {
+    color: var(--canvas-dir-color-special-temp, #e9973f);
+    border-color: rgba(233, 151, 63, 0.6);
+    background: rgba(233, 151, 63, 0.12);
+}
+.canvas-search-filter-popover {
+    position: fixed;
+    z-index: 100100;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color, rgba(0, 0, 0, 0.14));
+    border-radius: 11px;
+    background: var(--bg-elevated, #fff);
+    color: var(--text-primary, #1f2937);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+    font-size: 12px;
+    line-height: 1.25;
+    color-scheme: light;
+}
+.canvas-search-filter-popover[hidden] { display: none; }
+[data-theme="dark"] .canvas-search-filter-popover {
+    color-scheme: dark;
+    background: var(--bg-elevated, #1e2025);
+    border-color: rgba(255, 255, 255, 0.18);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.52);
+}
+.canvas-search-filter-popover > .canvas-temp-bubble-divider,
+.canvas-search-filter-popover > header { flex-shrink: 0; }
+.canvas-search-filter-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.canvas-search-filter-body search { display: flex; flex-direction: column; gap: 8px; }
+.canvas-search-filter-popover fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.canvas-search-filter-popover legend { padding: 0; margin-bottom: 6px; font-size: 11.5px; color: var(--text-secondary); }
+.canvas-search-filter-popover legend i,
+.canvas-search-filter-row-label i { width: 15px; text-align: center; margin-right: 3px; opacity: 0.8; }
+.canvas-search-filter-row-label { color: var(--text-secondary); font-size: 11.5px; }
+.canvas-search-filter-reset {
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+}
+.canvas-search-filter-reset:hover { color: var(--canvas-dir-color-special-temp, #e9973f); background: rgba(233, 151, 63, 0.12); }
+.canvas-search-filter-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.canvas-search-filter-choice-row { display: flex; gap: 4px; }
+.canvas-search-filter-choice {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: auto;
+    min-height: 26px;
+    line-height: 1.2;
+    padding: 4px;
+}
+/* Native radio/checkbox interaction, styled with the export panel's chips. */
+.canvas-search-filter-choice input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+}
+.canvas-search-filter-choice:has(input:focus-visible) {
+    outline: 2px solid var(--accent-primary, #2563eb);
+    outline-offset: 2px;
+}
+.canvas-search-filter-choice.is-disabled { opacity: 0.45; cursor: default; }
+.canvas-search-filter-pin { flex: 0 0 auto; padding-inline: 10px; }
+.canvas-search-filter-pin:not(.active) .fa-check { opacity: 0.25; }
+.canvas-search-filter-dates {
+    margin-top: 6px;
+    padding: 6px;
+    background: var(--bg-secondary, rgba(128, 128, 128, 0.08));
+    border: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
+    border-radius: 6px;
+}
+.canvas-search-filter-date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.canvas-search-filter-date-fields label { min-width: 0; font-size: 11px; color: var(--text-secondary); }
+.canvas-search-filter-popover input[type="date"] { display: block; width: 100%; min-height: 28px; margin-top: 4px; }
+.canvas-search-filter-date-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.canvas-search-filter-date-summary { margin: 5px 0 0; color: var(--canvas-dir-color-special-temp, #e9973f); font-size: 11px; overflow-wrap: anywhere; }
+.canvas-search-filter-popover :is(button, input):focus-visible,
+.canvas-search-filter-btn:focus-visible,
+.canvas-search-filter-chips button:focus-visible { outline: 2px solid var(--accent-primary, #2563eb); outline-offset: 2px; }
+.canvas-search-filter-error { color: var(--danger-color, #dc2626); margin: 4px 0 0; font-size: 11px; line-height: 1.4; }
+.canvas-search-filter-error:empty { display: none; }
+.canvas-search-filter-popover input[aria-invalid="true"] { border-color: var(--danger-color, #dc2626); }
+#canvas-search-time-help { margin: 0 0 8px; padding: 8px; border-radius: 6px; background: var(--bg-secondary); color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
+.canvas-search-filter-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 10px 8px; font-size: 11px; }
+.canvas-search-filter-chips button { min-width: 0; padding: 3px 8px; border: 1px solid var(--border-color, #8888); border-radius: 6px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; cursor: pointer; overflow-wrap: anywhere; text-align: start; }
+@container search-panel (max-width: 520px) {
+    .canvas-search-filter-btn { flex-basis: 24px; width: 24px; height: 24px; font-size: 11px; }
+    .canvas-bookmark-toolbar-actions { gap: 4px !important; }
+}
+@media (max-width: 380px) {
+    .canvas-search-filter-date-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+    .canvas-search-filter-popover .canvas-temp-bubble-chip,
+    .canvas-search-filter-popover input[type="date"] { min-height: 44px; }
+}
+
+/* Partial start dates need explicit segments; native date inputs cannot hold a year alone. */
+.canvas-search-filter-popover .canvas-search-date-editor { min-width: 0; }
+.canvas-search-filter-popover .canvas-search-date-editor legend { margin-bottom: 4px; font-size: 11px; }
+.canvas-search-date-parts { display: flex; gap: 4px; }
+.canvas-search-date-part { flex: 1 1 0; min-width: 0; }
+.canvas-search-date-part.is-year { flex-grow: 1.5; }
+.canvas-search-date-part > span { display: block; margin-bottom: 3px; font-size: 10px; }
+.canvas-search-date-part input { width: 100%; min-height: 28px; text-align: center; }
+.search-results-panel .search-result-empty { overflow-wrap: anywhere; overflow-y: auto; }

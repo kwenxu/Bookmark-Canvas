@@ -730,6 +730,7 @@ test('collectBookmarkExportTargetContext(needTempItems=false) dedups selected pa
     function isSearchPanelTableView() { return false; }
     function isCanvasSearchTabulatorReady() { return false; }
     function isCanvasSearchSelectionModeActive() { return isCanvasSearchSelectionMode; }
+    function getSearchExportSnapshot() { return { pinned: null, permanentCopies: [], scope: null }; }
     function getSearchExportScopeCount() { return null; }
     function getCanvasSearchSelectedItemsCount() { return canvasSearchSelectedItemsMap.size; }
     function syncCanvasSearchItemSelectionVisuals() {}

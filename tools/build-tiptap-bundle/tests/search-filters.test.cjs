@@ -1,0 +1,852 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const { JSDOM } = require('jsdom');
+
+const root = path.resolve(__dirname, '../../../Bookmark-Canvas-main/history_html');
+const source = fs.readFileSync(path.join(root, 'search/search.js'), 'utf8');
+const filters = fs.readFileSync(path.join(root, 'search/search_filters.js'), 'utf8');
+function extract(name) {
+  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+  const end = source.indexOf('\n}', start);
+  assert.ok(start >= 0 && end >= 0, name);
+  return source.slice(start, end + 2);
+}
+function harness() {
+  const dom = new JSDOM('<!doctype html><input id="searchInput"><div id="panel" class="visible"></div>', { url: 'https://canvas.test/' });
+  const { window } = dom;
+  const pins = { permanentMain: false, permanentCopies: new Set(['copy']), tempSections: new Set(['pinned']), directPins: new Set(['temp-section:pinned', 'card-group:group']) };
+  const ui = { activeMode: 'bookmark', query: '', areaSearchScope: null, results: [], resultAll: [], resultSource: [], viewMode: 'grid' };
+  const stats = new Map();
+  const context = vm.createContext({
+    window, document: window.document, console, Set, Map, Date, URL, localStorage: window.localStorage,
+    currentLang: 'zh_CN', searchUiState: ui, calls: [],
+    refreshCanvasSearchPinnedSnapshot: () => pins,
+    getActiveFullscreenSearchScopeForFiltering: () => null,
+    getPermanentCopyShellsForSearch: () => [{ copyId: 'copy', displayIndex: 2 }],
+    getPermanentCopySearchDisplayIndex: copy => copy.displayIndex,
+    getCurrentLangSafe: () => 'zh_CN',
+    getCanvasSearchPinTarget: item => item.type === 'anchor' ? null : ({ kind: item.type === 'group' ? 'card-group' : item.type, id: item.id }),
+    isCanvasSearchTargetPinned: (kind, id) => pins.directPins.has(`${kind}:${id}`),
+    getCanvasBookmarkVisitStats: item => stats.get(item.url || item.id) || { visitCount: 0, lastVisitTime: 0 },
+    getSearchResultsPanel: () => window.document.getElementById('panel'),
+    searchCanvasAndRender: (query, options) => context.calls.push({ query, options }),
+    escapeHtml: value => String(value),
+    isCanvasClickSearchQuery: query => /^@热度/.test(query),
+    isCanvasTimeSearchQuery: query => /^@最近/.test(query),
+    isCanvasHistorySearchQuery: query => /^@创建/.test(query),
+  });
+  vm.runInContext(filters, context);
+  const api = window.CanvasSearchFilters;
+  return { window, context, ui, stats, pins, api, close: () => window.close(), load: names => vm.runInContext(names.map(extract).join('\n'), context) };
+}
+const item = (id, dateAdded, extra = {}) => ({ id, dateAdded, source: 'temporary', sectionId: 'pinned', type: 'bookmark-item', nodeType: 'bookmark', title: id, url: `https://${id}.example/`, ...extra });
+const ids = items => Array.from(items, x => x.id);
+
+test('calendar ranges include the complete end date and reject invalid/missing/reversed dates', () => {
+  const h = harness();
+  try {
+    const r = h.api.range({ preset: 'custom', start: '2026-12-05', end: '2026-12-05' });
+    assert.equal(r.start, +new Date(2026, 11, 5));
+    assert.equal(r.end, +new Date(2026, 11, 6));
+    assert.equal(h.api.inRange(r.end - 1, r), true);
+    assert.equal(h.api.inRange(r.end, r), false);
+    assert.equal(h.api.inRange(null, r), false);
+    for (const [start, end] of [['2026-02-30', '2026-03-01'], ['2026-12-06', '2026-12-05'], ['', '2026-12-05']]) {
+      assert.throws(() => h.api.range({ preset: 'custom', start, end }));
+    }
+    const week = h.api.range({ preset: '7' }, new Date(2026, 0, 3, 16));
+    assert.equal(week.start, +new Date(2025, 11, 28));
+    assert.equal(week.end, +new Date(2026, 0, 4));
+  } finally { h.close(); }
+});
+
+test('calendar arithmetic follows DST rather than fixed 24-hour intervals', () => {
+  const previous = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  const h = harness();
+  try {
+    const spring = h.api.range({ preset: 'today' }, new Date(2026, 2, 8, 12));
+    const autumn = h.api.range({ preset: 'today' }, new Date(2026, 10, 1, 12));
+    assert.equal(spring.end - spring.start, 23 * 3600000);
+    assert.equal(autumn.end - autumn.start, 25 * 3600000);
+  } finally { h.close(); if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; }
+});
+
+test('creation, last visit and PIN combine before grouping without mutating the index', () => {
+  const h = harness();
+  try {
+    Object.assign(h.api.state(), { onlyPinned: true, created: { preset: 'custom', start: '2026-12-01', end: '2026-12-05' }, visited: { preset: 'custom', start: '2026-12-04', end: '2026-12-04' } });
+    const data = [item('keep', +new Date(2026, 11, 2)), item('older', +new Date(2020, 0, 1)), item('unpin', +new Date(2026, 11, 2), { sectionId: 'other' }), item('newer-visit', +new Date(2026, 11, 2))];
+    data.forEach(x => h.stats.set(x.url, { visitCount: 20, lastVisitTime: +new Date(2026, 11, x.id === 'newer-visit' ? 5 : 4, 18) }));
+    const original = JSON.stringify(data);
+    h.api.begin('', 'system');
+    assert.deepEqual(ids(h.api.filterIndex(data)), ['keep']);
+    assert.equal(JSON.stringify(data), original);
+    assert.equal(h.api.needsStats(), true);
+  } finally { h.close(); }
+});
+
+test('permanent PIN is intersected with main/copy scope and grouped locations stay filtered', () => {
+  const h = harness();
+  try {
+    h.api.state().onlyPinned = true;
+    const original = item('permanent', 10, { source: 'permanent', sectionId: null });
+    h.ui.areaSearchScope = { kind: 'permanent', memberIds: ['permanentSection'], memberIdSet: new Set(['permanentSection']) };
+    h.api.begin('', 'system');
+    assert.equal(h.api.filterIndex([original]).length, 0);
+    h.ui.areaSearchScope = { kind: 'permanent', copyId: 'copy', memberIds: ['copy', 'permanent-section-copy-copy'] };
+    h.api.begin('', 'system');
+    const filtered = h.api.filterIndex([original]);
+    assert.equal(filtered.length, 1);
+    assert.equal(h.api.locationAllowed(filtered[0], ''), false);
+    assert.equal(h.api.locationAllowed(filtered[0], 'copy'), true);
+    assert.equal(original._searchAllowedCopyIds, undefined);
+    Object.assign(h.context, {
+      getCanvasBookmarkLocationKeyForSearch: x => x.copyId || 'main',
+      sortBookmarkLocationsCanonical: x => x,
+      getBookmarkLocationCanonicalPriority: x => x.copyId ? 1 : 0,
+    });
+    h.load(['buildCanvasBookmarkGroupedResultsFromModel']);
+    const grouped = h.context.buildCanvasBookmarkGroupedResultsFromModel([{ id: 'group', header: { nodeType: 'bookmark' }, children: [{ item: filtered[0] }] }]);
+    assert.deepEqual(Array.from(grouped[0].locations, x => x.copyId), ['copy']);
+    assert.deepEqual(Array.from(h.api.domainIndex([original]), x => x.copyId), ['copy']);
+  } finally { h.close(); }
+});
+
+test('card/description filters use direct pins and exclude virtual anchors', () => {
+  const h = harness();
+  try {
+    h.ui.activeMode = 'structure'; h.api.state().onlyPinned = true;
+    h.api.begin('', 'system');
+    const data = Array.from({ length: 30 }, (_, n) => ({ id: n === 24 ? 'pinned' : `other-${n}`, type: 'temp-section' }));
+    assert.deepEqual(ids(h.api.filterIndex(data).slice(0, 20)), ['pinned']);
+    assert.equal(h.api.filterIndex([{ id: 'anchor', type: 'anchor' }]).length, 0);
+    assert.equal(h.api.state('bookmark').onlyPinned, false);
+    assert.equal(h.api.needsStats(), false);
+  } finally { h.close(); }
+});
+
+test('time sorting keeps unknown dates last in either direction and leaves cumulative visits intact', () => {
+  const h = harness();
+  try {
+    const data = [item('unknown', null), item('older', 10), item('newer', 20)];
+    Object.assign(h.api.state(), { sort: 'dateAdded', dir: 'asc' });
+    assert.deepEqual(ids(h.api.sortResults(data)), ['older', 'newer', 'unknown']);
+    h.api.state().dir = 'desc';
+    assert.deepEqual(ids(h.api.sortResults(data)), ['newer', 'older', 'unknown']);
+    h.api.state().sort = 'visitCount';
+    h.stats.set(data[1].url, { visitCount: 100, lastVisitTime: 20 });
+    h.stats.set(data[2].url, { visitCount: 2, lastVisitTime: 30 });
+    assert.deepEqual(ids(h.api.sortResults(data)), ['older', 'newer', 'unknown']);
+  } finally { h.close(); }
+});
+
+test('grid candidate collection preserves zero instead of falling back to original/grouped data', () => {
+  const h = harness();
+  try {
+    h.load(['isSearchResultFolderCandidate', 'isSearchResultBookmarkOrGroupEntry', 'collectScopedGridCandidatePool']);
+    h.ui.resultSource = [item('excluded', 10)];
+    h.ui.bookmarkGroupModel = [{ id: 'excluded' }];
+    for (const category of ['bookmark', 'folder', null]) {
+      h.ui.bookmarkTypeFilter = category;
+      assert.equal(h.context.collectScopedGridCandidatePool().length, 0);
+    }
+  } finally { h.close(); }
+});
+
+test('expanded folder payloads retain only eligible descendants and structural ancestors', () => {
+  const h = harness();
+  try {
+    h.api.state().created = { preset: 'custom', start: '2026-12-05', end: '2026-12-05' };
+    h.api.begin('', 'system');
+    const rootNode = { id: 'root', children: [{ id: 'old-folder', dateAdded: 1, children: [item('keep', +new Date(2026, 11, 5)), item('drop', 1)] }, item('also-drop', 2)] };
+    const original = JSON.stringify(rootNode);
+    const pruned = h.api.pruneTree(rootNode, { source: 'permanent' });
+    assert.deepEqual(ids(pruned.children), ['old-folder']);
+    assert.deepEqual(ids(pruned.children[0].children), ['keep']);
+    assert.equal(JSON.stringify(rootNode), original);
+    const strip = x => ({ title: x.title || x.id, url: x.url || '', children: (x.children || []).map(strip) });
+    h.window.CanvasModule = { CanvasState: { tempSections: [{ id: 'pinned', items: [rootNode] }] } };
+    const projected = h.api.prunePayload(strip(rootNode), { id: 'root', source: 'temporary', sectionId: 'pinned' });
+    assert.equal(projected.children.length, 1);
+    assert.equal(projected.children[0].children[0].title, 'keep');
+    assert.equal(projected.children[0].children.length, 1);
+    assert.equal(projected.id, undefined, 'payload projection does not add source IDs/fields');
+  } finally { h.close(); }
+});
+
+test('date editor is a draft; invalid application keeps results and valid application uses visible labels', () => {
+  const h = harness();
+  try {
+    const doc = h.window.document;
+    doc.getElementById('panel').innerHTML = h.api.buttonHtml();
+    doc.querySelector('.canvas-search-filter-btn').click();
+    doc.querySelector('[data-time-key="created"][data-preset="custom"]').click();
+    const form = doc.querySelector('[data-time-form="created"]');
+    assert.equal(h.api.state().created.preset, 'all');
+    assert.ok(form.querySelector('label[for="filter-created-start-year"]'));
+    form.elements.start.value = '2026-12-06'; form.elements.end.value = '2026-12-05';
+    form.dispatchEvent(new h.window.Event('submit', { bubbles: true, cancelable: true }));
+    assert.equal(h.context.calls.length, 0);
+    assert.ok(form.querySelector('[aria-invalid="true"]'));
+    form.elements.start.value = '2026-12-05';
+    form.dispatchEvent(new h.window.Event('submit', { bubbles: true, cancelable: true }));
+    assert.equal(h.api.state().created.preset, 'custom');
+    assert.equal(h.context.calls.length, 1);
+    assert.match(h.api.chipsHtml(), /2026-12-05/);
+    doc.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(doc.getElementById('canvasSearchFilterPopover').hidden, true);
+    assert.equal(doc.activeElement, doc.querySelector('.canvas-search-filter-btn'));
+  } finally { h.close(); }
+});
+
+test('card/description help does not activate conditions or request statistics', () => {
+  const h = harness();
+  try {
+    h.ui.activeMode = 'description';
+    h.window.document.getElementById('panel').innerHTML = h.api.buttonHtml();
+    h.window.document.querySelector('.canvas-search-filter-btn').click();
+    const button = h.window.document.querySelector('[data-filter-action="help"]');
+    button.click();
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    assert.equal(h.window.document.querySelector('#canvas-search-time-help').hidden, false);
+    assert.equal(h.window.document.querySelector('[data-time-key]'), null);
+    assert.equal(h.context.calls.length, 0);
+    assert.equal(h.api.active(), false);
+  } finally { h.close(); }
+});
+
+test('single view button always points to the other view', () => {
+  const h = harness();
+  try {
+    h.load(['renderCanvasSearchPanelViewToggleGroupHtml', 'getSearchPanelViewToggleLabels', 'syncSearchPanelViewToggleButtonsState']);
+    const panel = h.window.document.getElementById('panel');
+    panel.innerHTML = h.context.renderCanvasSearchPanelViewToggleGroupHtml(false, true);
+    assert.equal(panel.querySelectorAll('button').length, 1);
+    assert.equal(panel.querySelector('button').dataset.viewMode, 'table');
+    h.context.syncSearchPanelViewToggleButtonsState(panel, 'table');
+    assert.equal(panel.querySelector('button').dataset.viewMode, 'grid');
+    assert.match(panel.querySelector('button').getAttribute('aria-label'), /网格/);
+  } finally { h.close(); }
+});
+
+function prepareSearchPipeline(h, items) {
+  const noop = () => {};
+  const no = () => false;
+  Object.assign(h.context, {
+    activeSearchRenderDb: null, i18n: {}, navigator: { language: 'zh_CN' },
+    classifyAndApplyAutoSearchModeForQuery: () => ({ isTimeSearch: false, isClickSearch: false, isHistorySearch: false }),
+    buildCanvasSearchDb: () => ({ itemById: new Map(), bookmarkIndex: items, structureIndex: items, descriptionIndex: items }),
+    createCanvasSearchQueryContext: () => ({}),
+    renderCanvasSearchResults: (results, options) => { h.ui.resultAll = results; h.ui.renderOptions = options; },
+    renderSearchResultsPanel: (results, options) => { h.ui.resultAll = results; h.ui.renderOptions = options; },
+    isTagBrowseRootQuery: no, isNoteBrowseRootQuery: no, isTimeBrowseRootQuery: no,
+    isCanvasTagSearchQuery: no, isCanvasNoteSearchQuery: no,
+    clearCanvasSearchHighlight: noop, refreshCanvasAnchorSearchItems: noop,
+    getCanvasScopePriorityForItem: () => 0,
+    getPreferredSearchResultIndexByScope: () => -1,
+    shouldSkipCanvasSearchCandidateForQuery: no,
+    getCanvasSearchItemSortTier: () => 4,
+    buildCanvasBookmarkGroupModel: pairs => pairs,
+    buildCanvasBookmarkGroupedResultsFromModel: pairs => pairs.map(pair => pair.item),
+    compareCanvasBookmarkScoredPairs: () => 0,
+    hideSearchResultsPanel: () => { h.ui.hidden = true; },
+  });
+  h.load(['_searchCanvasAndRenderImpl']);
+  return (query = '') => h.context._searchCanvasAndRenderImpl(query, { source: 'filter' });
+}
+
+test('real search entry filters before its 20-item limit and supports blank-query conditions', () => {
+  const h = harness();
+  try {
+    h.ui.activeMode = 'structure';
+    h.api.state().onlyPinned = true;
+    const data = Array.from({ length: 30 }, (_, index) => ({ id: index === 24 ? 'pinned' : `other-${index}`, type: 'temp-section' }));
+    const search = prepareSearchPipeline(h, data);
+    search();
+    assert.deepEqual(ids(h.ui.resultAll), ['pinned']);
+    assert.equal(h.ui.hidden, undefined);
+    h.api.state().onlyPinned = false;
+    search();
+    assert.equal(h.ui.hidden, true);
+  } finally { h.close(); }
+});
+
+test('real zero-result entry clears old candidates even when the optional no-results translation is absent', () => {
+  const h = harness();
+  try {
+    const search = prepareSearchPipeline(h, [item('old', 10)]);
+    h.ui.resultAll = [item('stale', 10)];
+    h.api.state().created = { preset: 'custom', start: '2099-01-01', end: '2099-01-01' };
+    search();
+    assert.equal(h.ui.resultAll.length, 0);
+    assert.equal(h.ui.renderOptions.emptyText, '无结果');
+  } finally { h.close(); }
+});
+
+test('history preparation is triggered by a blank-query filter and never renders provisional zero visits', async () => {
+  const h = harness();
+  try {
+    const search = prepareSearchPipeline(h, [item('unvisited', 10)]);
+    h.ui.resultAll = [item('old-render', 10)];
+    let ready = false, requests = 0, resolve;
+    const pending = new Promise(done => { resolve = done; });
+    h.window.HistoryStatsService = { isCacheReady: () => ready, ensureHistoryStatsIndex: () => { requests++; return pending; } };
+    h.api.state().visited = { preset: '7' };
+    search();
+    assert.equal(requests, 1);
+    assert.equal(h.ui._awaitingHistoryStatsRender, true);
+    assert.equal(h.ui.resultAll.length, 0);
+    assert.match(h.ui.renderOptions.emptyText, /统计/);
+    ready = true; resolve();
+    await pending; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.ui._awaitingHistoryStatsRender, false);
+    assert.equal(h.context.calls.at(-1).query, '');
+    assert.equal(h.context.calls.at(-1).options.source, 'history-cache');
+  } finally { h.close(); }
+});
+
+test('unavailable statistics produce an explicit state rather than qualifying every item as unvisited', () => {
+  const h = harness();
+  try {
+    const search = prepareSearchPipeline(h, [item('unknown', 10)]);
+    h.api.state().visited = { preset: '7' };
+    search();
+    assert.equal(h.ui.resultAll.length, 0);
+    assert.match(h.ui.renderOptions.emptyText, /统计暂不可用/);
+  } finally { h.close(); }
+});
+
+test('domain aggregation consumes the filtered bookmark index and invalidates its condition signature', () => {
+  const h = harness();
+  try {
+    const data = [item('keep', +new Date(2026, 11, 5)), item('drop', 1)];
+    h.stats.set(data[0].url, { visitCount: 12, lastVisitTime: 100 });
+    h.stats.set(data[1].url, { visitCount: 100, lastVisitTime: 1000 });
+    Object.assign(h.context, {
+      activeSearchRenderDb: null, buildCanvasSearchDb: () => ({ bookmarkIndex: data }),
+      getDomainCacheKey: () => 'tree', getDomainGroupKey: () => 'example.com',
+      extractBookmarkHost: () => 'example.com', resolveDomainSearchScope: () => null,
+      getActiveTagBrowseDetailForQuery: () => null, getActiveNoteBrowseDetailForQuery: () => null,
+      isDomainSearchItemMatched: () => true,
+      getCanvasBookmarkTagsForSearchCached: () => [], getCanvasBookmarkNoteForSearchCached: () => '',
+      getCanvasBookmarkNoteMetaForSearchCached: () => ({}), sortBookmarkLocationsCanonical: x => x,
+    });
+    h.load(['ensureDomainCacheForQuery']);
+    h.api.state().created = { preset: 'custom', start: '2026-12-05', end: '2026-12-05' };
+    h.api.begin('', 'system');
+    const filtered = h.context.ensureDomainCacheForQuery('');
+    assert.equal(filtered.results.length, 1);
+    assert.equal(filtered.results[0].count, 1);
+    assert.equal(filtered.results[0].visitCount, 12);
+    assert.deepEqual(ids(filtered.results[0].targetItems), ['keep']);
+    h.api.state().created = { preset: 'all' };
+    h.api.begin('', 'system');
+    assert.equal(h.context.ensureDomainCacheForQuery('').results[0].count, 2);
+  } finally { h.close(); }
+});
+
+test('table refresh preserves sort and header gestures synchronize compound sorts', async () => {
+  const h = harness();
+  try {
+    const container = h.window.document.getElementById('panel');
+    container.innerHTML = '<div class="tabulator-col tabulator-sortable"><span>Title</span></div>';
+    let sorters = [];
+    const table = { getSorters: () => sorters, setSort: values => { sorters = values.map(x => ({ field: x.column, dir: x.dir })); }, clearSort: () => { sorters = []; } };
+    h.context.canvasSearchTabulatorInstance = table;
+    h.api.bindTable(table, container);
+    h.api.state().sort = 'dateAdded'; h.api.syncTable(table);
+    assert.equal(sorters[0].field, 'dateAdded');
+    assert.equal(h.context.calls.length, 0);
+    container.querySelector('span').addEventListener('click', () => { sorters = [{ field: 'title', dir: 'asc' }, { field: 'visitCount', dir: 'desc' }]; });
+    container.querySelector('span').click();
+    await new Promise(resolve => h.window.setTimeout(resolve, 5));
+    assert.equal(h.api.state().sort, 'table');
+    assert.equal(h.api.tableSort().length, 2);
+    assert.equal(h.context.calls.length, 1);
+    assert.deepEqual(ids(h.api.sortResults([item('b', 1, { title: 'same', visitCount: 1 }), item('a', 1, { title: 'same', visitCount: 9 })])), ['a', 'b']);
+  } finally { h.close(); }
+});
+
+test('clearing text retains blank-query filter results', () => {
+  const h = harness();
+  try {
+    h.api.state().onlyPinned = true;
+    Object.assign(h.context, { performSearch: () => { h.ui.resultAll = [item('kept', 1)]; }, shouldShowEmptyQuerySuggestions: () => false, hideSearchResultsPanel: () => { h.ui.hidden = true; } });
+    h.load(['clearMainSearchInput']); h.context.clearMainSearchInput();
+    assert.equal(h.ui.hidden, undefined);
+    assert.deepEqual(ids(h.ui.resultAll), ['kept']);
+  } finally { h.close(); }
+});
+
+test('dismissal cancels pending history rendering and resets loading', async () => {
+  const h = harness();
+  try {
+    const search = prepareSearchPipeline(h, [item('unknown', 10)]);
+    let resolve;
+    const pending = new Promise(done => { resolve = done; });
+    h.window.HistoryStatsService = { isCacheReady: () => false, ensureHistoryStatsIndex: () => pending };
+    h.api.state().visited = { preset: '7' }; search();
+    Object.assign(h.context, { searchPanelShowFrame: null, syncSearchPanelHandlesLayout: () => {} });
+    h.load(['hideSearchResultsPanel']); h.context.hideSearchResultsPanel();
+    assert.equal(h.ui._awaitingHistoryStatsRender, false);
+    resolve(); await pending; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.context.calls.length, 0);
+    assert.equal(h.window.document.getElementById('panel').classList.contains('visible'), false);
+  } finally { h.close(); }
+});
+
+test('older history completion cannot replace newer conditions', async () => {
+  const h = harness();
+  try {
+    const search = prepareSearchPipeline(h, [item('kept', 10)]);
+    let resolve;
+    const pending = new Promise(done => { resolve = done; });
+    h.window.HistoryStatsService = { isCacheReady: () => false, ensureHistoryStatsIndex: () => pending };
+    h.api.state().visited = { preset: '7' }; search();
+    h.api.state().visited = { preset: 'all' }; h.api.state().onlyPinned = true; search();
+    assert.deepEqual(ids(h.ui.resultAll), ['kept']);
+    resolve(); await pending; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.context.calls.length, 0);
+    assert.equal(h.ui._awaitingHistoryStatsRender, false);
+  } finally { h.close(); }
+});
+
+test('export folder expansion keeps captured conditions after live filters change', () => {
+  const h = harness();
+  try {
+    h.api.state().created = { preset: 'custom', start: '2026-12-05', end: '2026-12-05' };
+    h.api.begin('', 'system'); const snapshot = h.api.snapshot();
+    h.api.state().created = { preset: 'all' }; h.api.begin('', 'system');
+    const tree = { id: 'root', children: [item('kept', +new Date(2026, 11, 5)), item('excluded', 1)] };
+    assert.deepEqual(ids(h.api.pruneTree(tree, { source: 'permanent' }, null, snapshot).children), ['kept']);
+    assert.equal(h.api.pruneTree(tree, { source: 'permanent' }).children.length, 2);
+  } finally { h.close(); }
+});
+
+test('domain zero candidates and unavailable statistics cannot refill the export pool', () => {
+  const h = harness();
+  try {
+    h.load(['collectScopedGridCandidatePool']); h.ui.bookmarkTypeFilter = 'domain';
+    h.context.ensureDomainCacheForQuery = () => { throw new Error('must consume displayed candidates'); };
+    assert.equal(h.context.collectScopedGridCandidatePool().length, 0);
+    h.api.begin('', 'system'); h.ui._historyStatsUnavailable = true;
+    assert.equal(h.api.domainIndex([item('unknown', 1)]).length, 0);
+  } finally { h.close(); }
+});
+
+test('creation sorting follows displayed group dates while filtering requires real indexed dates', () => {
+  const h = harness();
+  try {
+    h.context.getBookmarkItemCreationTime = entry => ({ timestamp: entry.targetItems?.[0]?.dateAdded || entry.dateAdded || 0 });
+    h.api.state().sort = 'dateAdded';
+    const grouped = item('grouped', null, { targetItems: [item('child', 100)] });
+    assert.deepEqual(ids(h.api.sortResults([item('old', 10), grouped])), ['grouped', 'old']);
+    h.api.state().created = { preset: 'custom', start: '2026-12-05', end: '2026-12-05' };
+    h.api.begin('', 'system');
+    assert.equal(h.api.filterIndex([item('20261205-inferred', null)]).length, 0);
+  } finally { h.close(); }
+});
+
+test('an explicit empty generation list cannot fall back to current search items', async () => {
+  const h = harness();
+  try {
+    let creates = 0;
+    h.window.CanvasModule = { createEmptyTempSection: () => { creates++; }, temp: {} };
+    Object.assign(h.context, { getCurrentViewSafe: () => 'canvas', isTempSectionCreationInProgress: false, showCanvasToastSafe: () => {}, collectBookmarkItemsForTempSection: () => { throw new Error('empty means empty'); } });
+    h.load(['createTempSectionFromSearchResults']);
+    await h.context.createTempSectionFromSearchResults([]);
+    assert.equal(creates, 0);
+    assert.equal(h.context.isTempSectionCreationInProgress, false);
+  } finally { h.close(); }
+});
+
+test('manual mode switching keeps bookmark commands as literal text through index preparation and refresh', async () => {
+  const h = harness();
+  try {
+    Object.assign(h.context, {
+      SEARCH_MODES: ['bookmark', 'structure', 'description'].map(key => ({ key })),
+      getCanvasFullscreenSearchScope: () => null,
+      getSavedSearchPanelViewMode: () => 'grid',
+      getSearchResultsPanel: () => null,
+      renderSearchModeUI: () => {}, cancelCanvasSearchIdleWarmup: () => {}, warmupBookmarkHistoryStatsIfNeeded: () => {},
+      getCurrentViewSafe: () => 'canvas', isCanvasFullscreenActive: () => false,
+      ensureIndexForModeLoaded: async () => {},
+    });
+    h.load(['setSearchMode', 'classifyAndApplyAutoSearchModeForQuery', 'parsePermanentSectionQuery', 'isGroupSearchQuery', 'createCanvasSearchQueryContext', 'getCanvasSearchQueryContext', 'scoreCanvasSearchItem']);
+    h.context.searchCanvasAndRender = query => h.context.classifyAndApplyAutoSearchModeForQuery(query);
+    for (const query of ['#标签', '#AI', '*笔记', '{#}', '{*}', '@最近', '@热度', '@创建']) {
+      for (const mode of ['structure', 'description']) {
+        h.ui.activeMode = 'bookmark';
+        h.ui.tagBrowseDetail = { active: true }; h.ui.noteBrowseDetail = { active: true };
+        h.window.document.getElementById('searchInput').value = query;
+        await h.context.setSearchMode(mode, { source: 'user' });
+        assert.equal(h.ui.activeMode, mode);
+        assert.equal(h.ui.tagBrowseDetail, null);
+        assert.equal(h.ui.noteBrowseDetail, null);
+        const flags = h.context.classifyAndApplyAutoSearchModeForQuery(query);
+        assert.equal(flags.isTimeSearch || flags.isClickSearch || flags.isHistorySearch, false);
+        assert.equal(h.ui.activeMode, mode);
+        const ctx = h.context.createCanvasSearchQueryContext(query, mode);
+        assert.equal(ctx.isPermanentQuery, false, 'a carried #AI tag must not become a permanent-column shortcut');
+        assert.ok(Number.isFinite(h.context.scoreCanvasSearchItem({ type: 'temp-section', title: `literal ${query}` }, query, { mode, queryContext: ctx })));
+        assert.equal(h.context.scoreCanvasSearchItem({ type: 'temp-section', title: 'unrelated' }, query, { mode, queryContext: ctx }), -Infinity);
+      }
+    }
+    h.window.document.getElementById('searchInput').value = '@最近';
+    await h.context.setSearchMode('bookmark', { source: 'user' });
+    assert.equal(h.context.classifyAndApplyAutoSearchModeForQuery('@最近').isTimeSearch, true);
+    assert.equal(h.ui.literalModeQuery, null);
+  } finally { h.close(); }
+});
+
+test('tag and note root browsers omit result filters and dismiss an open filter popover', () => {
+  const h = harness();
+  try {
+    Object.assign(h.context, { showSearchResultsPanel: () => {}, normalizeTagBrowseRootQuery: x => x, normalizeNoteBrowseRootQuery: x => x, getTagBrowseSortCollator: () => null, TAG_BROWSER_ALPHA_KEYS: [] });
+    h.load(['renderCanvasTagBrowseRootPanel', 'renderCanvasNoteBrowseRootPanel']);
+    for (const [query, render] of [['#', 'renderCanvasTagBrowseRootPanel'], ['*', 'renderCanvasNoteBrowseRootPanel']]) {
+      const panel = h.window.document.getElementById('panel');
+      panel.innerHTML = h.api.buttonHtml(); panel.querySelector('button').click();
+      h.window.document.getElementById('searchInput').value = query;
+      h.context[render]({}, { query });
+      assert.equal(panel.querySelector('.canvas-search-filter-btn'), null);
+      assert.equal(panel.querySelector('.canvas-search-filter-chips'), null);
+      assert.equal(h.window.document.getElementById('canvasSearchFilterPopover').hidden, true);
+    }
+  } finally { h.close(); }
+});
+
+test('visit count period excludes zero rows independently of last-visited filtering', async () => {
+  const h = harness();
+  try {
+    const sourceItems = [item('a', 1), item('zero', 2)];
+    const lifetime = new Map(sourceItems.map(x => [x.url, { visitCount: 100, lastVisitTime: +new Date(2026, 11, 5) }]));
+    const windowed = { urlMap: new Map([[sourceItems[0].url, { visitCount: 2, lastVisitTime: +new Date(2026, 11, 5) }], [sourceItems[1].url, { visitCount: 0, lastVisitTime: +new Date(2026, 11, 5) }]]) };
+    let prepared = false;
+    h.window.HistoryStatsService = {
+      isCacheReady: () => true, ensureHistoryStatsIndex: async () => {},
+      ensureVisitWindow: async () => { prepared = true; }, getCachedVisitWindow: () => prepared ? windowed : null,
+      getBookmarkStatsFromIndex: (entry, index) => (index?.urlMap || lifetime).get(entry.url),
+    };
+    h.context.canvasBookmarkVisitStatsCache = new WeakMap();
+    h.context.canvasBookmarkActiveTimestampCache = new WeakMap();
+    h.load(['invalidateCanvasBookmarkVisitStatsCache', 'getCanvasBookmarkVisitStats']);
+    assert.equal(h.context.getCanvasBookmarkVisitStats(sourceItems[0]).visitCount, 100);
+    h.api.state().counted = { preset: 'custom', start: '2026-12-01', end: '2026-12-03' };
+    h.api.state().visited = { preset: 'custom', start: '2026-12-05', end: '2026-12-05' };
+    h.api.begin('', 'system');
+    assert.equal(h.api.statsReady(), false);
+    await h.api.prepareStats();
+    assert.equal(h.api.statsReady(), true);
+    assert.equal(h.context.getCanvasBookmarkVisitStats(sourceItems[0]).visitCount, 2);
+    assert.equal(h.context.getCanvasBookmarkVisitStats(sourceItems[1]).visitCount, 0);
+    assert.deepEqual(ids(h.api.filterIndex(sourceItems)), ['a']);
+    h.api.state().sort = 'visitCount';
+    assert.deepEqual(ids(h.api.sortResults(sourceItems.slice().reverse())), ['a', 'zero']);
+    h.api.state().counted = { preset: 'all' }; h.api.begin('', 'system');
+    assert.equal(h.context.getCanvasBookmarkVisitStats(sourceItems[0]).visitCount, 100);
+  } finally { h.close(); }
+});
+
+test('count window custom dates apply independently and removed visit status cannot be selected', () => {
+  const h = harness();
+  try {
+    const doc = h.window.document;
+    doc.getElementById('panel').innerHTML = h.api.buttonHtml(); doc.querySelector('button').click();
+    assert.equal(doc.querySelector('[name="visits"]'), null);
+    doc.querySelector('[data-time-key="counted"][data-preset="custom"]').click();
+    const form = doc.querySelector('[data-time-form="counted"]');
+    form.elements.start.value = '2026-12-01'; form.elements.end.value = '2026-12-02';
+    form.dispatchEvent(new h.window.Event('submit', { bubbles: true, cancelable: true }));
+    assert.equal(h.api.state().counted.preset, 'custom');
+    assert.equal(h.api.state().visited.preset, 'all');
+    assert.match(h.api.countLabel(), /2026-12-01/);
+    assert.equal(doc.querySelectorAll('.canvas-search-filter-presets').length, 3);
+  } finally { h.close(); }
+});
+
+test('JSON exports keep zero interval counts and the captured period instead of new live statistics', () => {
+  const h = harness();
+  try {
+    h.load(['extractSearchItemMetadataSnapshot', 'attachSearchMetaToJsonPayloadItem']);
+    Object.assign(h.context, {
+      extractSearchItemLocationsSummary: () => [], extractSearchItemPathSummary: () => '',
+      getBookmarkItemCreationTime: () => ({ timestamp: 0, text: '' }),
+      formatCanvasLastVisitTime: () => 'latest',
+    });
+    const entry = item('zero', 0);
+    h.stats.set(entry.url, { visitCount: 999, lastVisitTime: 100 });
+    const frozenIndex = { urlMap: new Map([[entry.url, { visitCount: 0, lastVisitTime: 100 }]]) };
+    h.window.HistoryStatsService = { getBookmarkStatsFromIndex: (entry, index) => index.urlMap.get(entry.url) };
+    const snapshot = { visitIndex: frozenIndex, visitCountRange: { start: 10, end: 20 } };
+    const payload = {};
+    h.context.attachSearchMetaToJsonPayloadItem(payload, entry, true, new Set(['visitCount']), snapshot);
+    assert.equal(payload.searchMeta.visitCount, 0);
+    assert.equal(payload.searchMeta.visitCountRange.start, 10);
+    assert.equal(payload.searchMeta.visitCountRange.end, 20);
+  } finally { h.close(); }
+});
+
+test('warm lifetime stats still wait for the count projection before rendering', async () => {
+  const h = harness();
+  try {
+    const search = prepareSearchPipeline(h, [item('a', 10)]);
+    let resolve, ready = false;
+    const pending = new Promise(done => { resolve = done; });
+    h.window.HistoryStatsService = {
+      isCacheReady: () => true, ensureHistoryStatsIndex: async () => {},
+      getCachedVisitWindow: () => ready ? { urlMap: new Map() } : null,
+      ensureVisitWindow: () => pending,
+    };
+    h.api.state().counted = { preset: '7' };
+    search();
+    assert.equal(h.ui._awaitingHistoryStatsRender, true);
+    ready = true; resolve(); await pending; await new Promise(done => setImmediate(done));
+    assert.equal(h.ui._awaitingHistoryStatsRender, false);
+    assert.equal(h.context.calls.at(-1).options.source, 'history-cache');
+  } finally { h.close(); }
+});
+
+test('all custom date editors default to this year and today, with Chinese and English segment order', () => {
+  const h = harness();
+  try {
+    const today = new Date();
+    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const doc = h.window.document;
+    doc.getElementById('panel').innerHTML = h.api.buttonHtml();
+    for (const lang of ['zh_CN', 'en']) {
+      h.context.getCurrentLangSafe = () => lang;
+      for (const key of ['created', 'visited', 'counted']) {
+        doc.querySelector('.canvas-search-filter-btn').click();
+        doc.querySelector(`[data-time-key="${key}"][data-preset="custom"]`).click();
+        const form = doc.querySelector(`[data-time-form="${key}"]`);
+        assert.equal(form.elements.end.value, iso);
+        assert.equal(form.elements.start.value, '');
+        assert.equal(form.elements['start-year'].value, String(today.getFullYear()));
+        assert.equal(form.elements['start-month'].value, '');
+        assert.deepEqual(Array.from(form.querySelectorAll('[data-date-name="start"] [data-date-part]'), x => x.dataset.datePart), lang === 'zh_CN' ? ['year', 'month', 'day'] : ['month', 'day', 'year']);
+        form.elements['start-month'].value = '1'; form.elements['start-day'].value = '2';
+        form.elements['start-day'].dispatchEvent(new h.window.Event('input', { bubbles: true }));
+        assert.equal(form.elements.start.value, `${today.getFullYear()}-01-02`);
+        doc.querySelector('[data-filter-action="cancel"]').click();
+        assert.equal(h.api.state()[key].preset, 'all');
+        h.api.close();
+      }
+    }
+  } finally { h.close(); }
+});
+
+test('an open filter stays aligned to the replacement toolbar anchor after a status render', () => {
+  const h = harness();
+  try {
+    let pending;
+    h.window.requestAnimationFrame = callback => { pending = callback; return 1; };
+    h.window.cancelAnimationFrame = () => {};
+    const panel = h.window.document.getElementById('panel');
+    panel.innerHTML = h.api.buttonHtml();
+    panel.querySelector('button').getBoundingClientRect = () => ({ right: 800, top: 40, bottom: 68 });
+    panel.querySelector('button').click();
+    const popover = h.window.document.getElementById('canvasSearchFilterPopover');
+    const before = popover.style.left;
+    panel.innerHTML = h.api.buttonHtml() + '<div class="search-result-empty">Long statistics explanation</div>';
+    panel.querySelector('button').getBoundingClientRect = () => ({ right: 800, top: 40, bottom: 68 });
+    h.api.reposition(); pending();
+    assert.equal(popover.style.left, before);
+    assert.equal(popover.hidden, false);
+  } finally { h.close(); }
+});
+
+
+test('visit counts select ledger date labels across timezones and DST while visit filters retain local midnight', () => {
+  const h = harness(), previous = process.env.TZ;
+  try {
+    for (const timezone of ['Asia/Shanghai', 'America/New_York', 'UTC']) {
+      process.env.TZ = timezone;
+      const value = { preset: 'custom', start: '2026-03-08', end: '2026-03-08' };
+      const counted = h.api.countRange(value);
+      assert.equal(counted.start, Date.UTC(2026, 2, 8));
+      assert.equal(counted.end, Date.UTC(2026, 2, 9));
+      const week = h.api.countRange({ preset: '7' }, new Date(2026, 2, 10, 12));
+      assert.equal(week.end - week.start, 7 * 86400000);
+      assert.equal(week.start, Date.UTC(2026, 2, 4));
+      assert.equal(h.api.range(value).start, +new Date(2026, 2, 8));
+    }
+    const message = h.api.statsErrorMessage('visit-window-out-of-range', { start: Date.UTC(2026, 0, 1), end: Date.UTC(2026, 0, 2), earliest: Date.UTC(2026, 1, 1) });
+    assert.match(message, /2026-02-01/);
+    assert.match(message, /近7天、近30天或近90天/);
+  } finally { h.close(); if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; }
+});
+
+test('Tabulator may mutate initialSort and setSort descriptors without corrupting filters or exports', () => {
+  const h = harness();
+  try {
+    Object.assign(h.api.state(), { sort: 'table', tableField: 'title', tableSorters: [{ column: 'title', dir: 'asc' }, { column: 'visitCount', dir: 'desc' }] });
+    h.api.begin('#', 'system');
+    const before = h.api.signature();
+    const mutate = descriptors => {
+      const table = { options: { initialSort: descriptors } };
+      for (const descriptor of descriptors) descriptor.column = { table, getField: () => 'title' };
+    };
+    mutate(h.api.tableSort());
+    h.api.syncTable({ getSorters: () => [], setSort: mutate });
+    assert.equal(h.api.signature(), before);
+    assert.equal(h.api.snapshot().state.tableSorters[0].column, 'title');
+    assert.equal(h.api.tableSort()[1].column, 'visitCount');
+    assert.equal(h.api.needsStats(), true);
+  } finally { h.close(); }
+});
+
+function prepareBrowsePipeline(h, data) {
+  const search = prepareSearchPipeline(h, data);
+  Object.assign(h.context, {
+    TAG_BROWSER_ROOT_QUERIES: new Set(['#', '{#}']), NOTE_BROWSER_ROOT_QUERIES: new Set(['*', '{*}']),
+    tempSectionBubbleEl: null,
+    normalizeTagBrowseColor: x => x, normalizeNoteBrowseColor: x => x,
+    getCanvasBookmarkTagsForSearchCached: x => x.tags || [],
+    getCanvasBookmarkNoteSearchState: x => ({ note: x.note || '', color: x.noteColor }),
+    buildCanvasTagBrowseRootModel: list => list, buildCanvasNoteBrowseRootModel: list => list,
+    renderCanvasTagBrowseRootPanel: list => { h.ui.rootItems = list; },
+    renderCanvasNoteBrowseRootPanel: list => { h.ui.rootItems = list; },
+    isItemInAreaSearchScope: (entry, scope) => entry.sectionId === scope.id,
+    searchCanvasAndRender: (query, options) => h.context._searchCanvasAndRenderImpl(query, options),
+  });
+  h.load(['normalizeTagBrowseRootQuery', 'normalizeNoteBrowseRootQuery', 'isTagBrowseRootQuery', 'isNoteBrowseRootQuery',
+    'tagMatchesBrowseDetail', 'noteMatchesBrowseDetail', 'getCanvasBookmarkBrowseScopedSource',
+    'getCanvasBookmarkBrowseScopeForFiltering', 'getCanvasBookmarkBrowseScopeCacheKey', 'handleSearchResultsPanelClick']);
+  return search;
+}
+
+test('yellow tag and note detail intersect creation and last-visited dates; empty results can return under selection mode', () => {
+  for (const query of ['#', '*']) {
+    const h = harness();
+    try {
+      const now = Date.now(), old = now - 40 * 86400000;
+      const data = [item('keep', now), item('old-created', old), item('old-visit', now), item('other-color', now), item('other-scope', now, { sectionId: 'other' })];
+      for (const entry of data) {
+        entry.tags = [{ color: entry.id === 'other-color' ? 'blue' : 'yellow' }];
+        entry.note = 'note'; entry.noteColor = entry.tags[0].color;
+        h.stats.set(entry.url, { visitCount: 1, lastVisitTime: entry.id === 'old-visit' ? old : now });
+      }
+      const search = prepareBrowsePipeline(h, data);
+      h.window.HistoryStatsService = { isCacheReady: () => true };
+      h.ui.areaSearchScope = { kind: 'temp', id: 'pinned' };
+      Object.assign(h.api.state(), { created: { preset: '7' }, visited: { preset: '7' } });
+      const detailKey = query === '#' ? 'tagBrowseDetail' : 'noteBrowseDetail';
+      h.ui[detailKey] = { active: true, kind: 'color', color: 'yellow', showBookmarks: true };
+      search(query);
+      assert.deepEqual(ids(h.ui.resultAll), ['keep']);
+      h.api.state().created = { preset: 'custom', start: '2099-01-01', end: '2099-01-01' };
+      search(query);
+      assert.equal(h.ui.resultAll.length, 0);
+      assert.equal(h.ui.renderOptions.emptyText, '无结果');
+      const panel = h.window.document.getElementById('panel');
+      panel.classList.add('search-results-panel'); panel.dataset.panelType = 'results';
+      panel.innerHTML = '<button class="canvas-tag-browse-back-btn">Back</button>';
+      h.context.isCanvasSearchSelectionModeActive = () => true;
+      h.context.handleSearchResultsPanelClick({ target: panel.firstChild, preventDefault() {}, stopPropagation() {} });
+      assert.deepEqual(ids(h.ui.rootItems), ['keep', 'old-created', 'old-visit', 'other-color']);
+      assert.equal(h.api.state().created.preset, 'custom', 'back preserves result conditions');
+      assert.equal(h.api.needsStats(), false, 'root navigation does not wait for history');
+      h.ui[detailKey] = { active: true, kind: 'color', color: 'yellow', showBookmarks: true };
+      search(query);
+      assert.equal(h.ui.resultAll.length, 0, 'reentering detail restores its conditions');
+    } finally { h.close(); }
+  }
+});
+
+test('tag and note root dispatch still works with an empty bookmark index and unavailable history', () => {
+  for (const query of ['#', '*']) {
+    const h = harness();
+    try {
+      const search = prepareBrowsePipeline(h, []);
+      h.api.state().visited = { preset: '7' };
+      h.api.state().counted = { preset: '7' };
+      search(query);
+      assert.equal(h.ui.rootItems.length, 0);
+      assert.equal(h.ui._historyStatsUnavailable, false);
+      assert.equal(h.api.countBounds(), null);
+    } finally { h.close(); }
+  }
+});
+
+test('hot command respects both date predicates and uses the selected daily count index', () => {
+  const h = harness();
+  try {
+    const now = Date.now(), old = now - 40 * 86400000;
+    const data = [item('hot', now), item('zero', now), item('old-created', old), item('old-visit', now)];
+    const search = prepareSearchPipeline(h, data);
+    const countIndex = { urlMap: new Map(data.map(entry => [entry.url, { visitCount: entry.id === 'zero' ? 0 : 3, lastVisitTime: entry.id === 'old-visit' ? old : now }])) };
+    h.window.HistoryStatsService = { isCacheReady: () => true, getCachedVisitWindow: () => countIndex,
+      getBookmarkStatsFromIndex: (entry, index) => { assert.equal(index, countIndex); return index.urlMap.get(entry.url); } };
+    Object.assign(h.context, { canvasBookmarkVisitStatsCache: new WeakMap(), canvasBookmarkActiveTimestampCache: new WeakMap(),
+      classifyAndApplyAutoSearchModeForQuery: () => ({ isClickSearch: true }), getCanvasClickSearchNeedle: () => '' });
+    h.load(['invalidateCanvasBookmarkVisitStatsCache', 'getCanvasBookmarkVisitStats']);
+    Object.assign(h.api.state(), { created: { preset: '7' }, visited: { preset: '7' }, counted: { preset: '7' } });
+    search('@热度');
+    assert.deepEqual(ids(h.ui.resultAll), ['hot']);
+    assert.equal(h.api.sortResults(h.ui.resultAll)[0].id, 'hot');
+  } finally { h.close(); }
+});
+
+test('folder group heat aggregates the chosen count window rather than lifetime', () => {
+  const h = harness();
+  try {
+    const period = { urlMap: new Map() };
+    h.api.state().counted = { preset: '7' };
+    h.api.begin('@热度', 'input');
+    h.window.HistoryStatsService = { getCachedVisitWindow: () => period, extractLeafBookmarks: entry => entry.children,
+      computeFolderAggregatedStats: (leaves, index) => { assert.equal(index, period); assert.equal(leaves.length, 1); return { totalVisits: 2, lastVisitTime: 10 }; } };
+    Object.assign(h.context, { getBookmarkItemParentPathForSearchScope: () => '', getCanvasBookmarkSearchOrderValue: () => 0 });
+    h.load(['buildCanvasBookmarkGroupModel']);
+    const folder = item('folder', 1, { nodeType: 'folder', children: [item('child', 1)] });
+    const groups = h.context.buildCanvasBookmarkGroupModel([{ item: folder, s: 100 }], { isClickSearch: true });
+    assert.equal(groups[0].header.visitCount, 2);
+  } finally { h.close(); }
+});
+
+test('count periods reject missing, empty and zero counts before aggregation and restore candidates for Lifetime', () => {
+  const h = harness();
+  try {
+    const data = ['missing', 'null', 'empty', 'zero', 'visited'].map(id => item(id, 1));
+    h.stats.set(data[0].url, {});
+    h.stats.set(data[1].url, { visitCount: null });
+    h.stats.set(data[2].url, { visitCount: '' });
+    h.stats.set(data[3].url, { visitCount: 0 });
+    h.stats.set(data[4].url, { visitCount: 2, lastVisitTime: Date.now() });
+    for (const period of [{ preset: '7' }, { preset: '30' }, { preset: '90' }, { preset: 'custom', start: '2026-12-01', end: '2026-12-05' }]) {
+      h.api.state().counted = period;
+      h.api.begin('#yellow', 'filter');
+      assert.deepEqual(ids(h.api.filterIndex(data)), ['visited']);
+      assert.deepEqual(ids(h.api.domainIndex(data)), ['visited']);
+    }
+    h.api.state().counted = { preset: 'all' };
+    h.api.begin('', 'filter');
+    assert.equal(h.api.filterIndex(data).length, 5);
+  } finally { h.close(); }
+});
+
+test('folder export captures the visit period and excludes descendants with no visits after live filters change', () => {
+  const h = harness();
+  try {
+    const data = [item('visited', 1), item('zero', 1), item('missing', 1)];
+    const index = { urlMap: new Map([[data[0].url, { visitCount: 2 }], [data[1].url, { visitCount: 0 }]]) };
+    h.window.HistoryStatsService = {
+      getCachedVisitWindow: () => index,
+      getBookmarkStatsFromIndex: (entry, captured) => { assert.equal(captured, index); return captured.urlMap.get(entry.url); },
+    };
+    h.api.state().counted = { preset: '7' };
+    h.api.begin('', 'filter');
+    const frozen = h.api.snapshot();
+    h.api.state().counted = { preset: 'all' };
+    h.api.begin('', 'filter');
+    const tree = { id: 'root', children: [{ id: 'nested', children: data }] };
+    const pruned = h.api.pruneTree(tree, { source: 'temporary', sectionId: 'pinned' }, null, frozen);
+    assert.deepEqual(ids(pruned.children[0].children), ['visited']);
+    assert.equal(tree.children[0].children.length, 3);
+    assert.equal(h.api.pruneTree(tree, { source: 'temporary' }).children[0].children.length, 3);
+  } finally { h.close(); }
+});

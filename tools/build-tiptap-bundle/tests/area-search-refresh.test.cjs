@@ -165,7 +165,8 @@ test('scope refresh rebuilds permanent membership flags and never widens an empt
   const harness = createHarness();
   try {
     harness.enter({ kind: 'folder-cluster', id: 'folder-pinned', source: 'directory', memberIds: ['permanentSection'] });
-    assert.equal(harness.scope().hasPermanentMember, true);
+    // Entering the scope now immediately runs even a blank query, refreshing stale members.
+    assert.equal(harness.scope().hasPermanentMember, false);
     harness.search('same query');
     assert.equal(harness.scope().hasPermanentMember, false);
     assert.equal(harness.scope().memberIdSet.size, 0);
