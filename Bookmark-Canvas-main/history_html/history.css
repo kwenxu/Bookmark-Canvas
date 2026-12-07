@@ -4965,6 +4965,11 @@ body.sidebar-resizing * {
     padding-right: 60px;
 }
 
+.canvas-dir-item:hover>.canvas-dir-item-btn.canvas-dir-item-btn-has-overview,
+.canvas-dir-item:focus-within>.canvas-dir-item-btn.canvas-dir-item-btn-has-overview {
+    padding-right: 78px;
+}
+
 .canvas-dir-item-delete-wrap {
     position: absolute;
     right: 6px;
@@ -5124,7 +5129,8 @@ body.sidebar-resizing * {
 }
 
 .canvas-dir-folder-locate,
-.canvas-dir-area-search-btn {
+.canvas-dir-area-search-btn,
+.canvas-dir-info-overview-btn {
     margin-left: 0;
     width: 14px;
     height: 14px;
@@ -5141,12 +5147,14 @@ body.sidebar-resizing * {
 }
 
 .canvas-dir-folder-locate i,
-.canvas-dir-area-search-btn i {
+.canvas-dir-area-search-btn i,
+.canvas-dir-info-overview-btn i {
     font-size: 9px;
 }
 
 .canvas-dir-folder-locate:hover,
-.canvas-dir-area-search-btn:hover {
+.canvas-dir-area-search-btn:hover,
+.canvas-dir-info-overview-btn:hover {
     background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
     color: var(--accent-primary);
 }
@@ -5174,25 +5182,34 @@ body.sidebar-resizing * {
     font-size: 9px;
 }
 
-/* 未置顶项：条目悬浮露出时默认直接显示置顶金黄色 */
+/* 未置顶与其他目录操作使用相同的中性色。 */
 .canvas-dir-pin-btn {
-    color: var(--canvas-dir-color-pinned, #eab308);
+    color: var(--text-tertiary);
 }
 
 .canvas-dir-pin-btn:hover,
 .canvas-dir-pin-btn:focus-visible {
-    background: color-mix(in srgb, var(--canvas-dir-color-pinned, #eab308) 18%, transparent);
+    background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+    color: var(--accent-primary);
+}
+
+/* 已置顶使用目录的置顶颜色。 */
+.canvas-dir-pin-btn.is-pinned {
     color: var(--canvas-dir-color-pinned, #eab308);
 }
 
-/* 已置顶项（取消置顶）：条目悬浮露出时默认直接显示警戒红色 */
-.canvas-dir-pin-btn.is-pinned,
+.canvas-dir-pin-btn.is-pinned:hover,
+.canvas-dir-pin-btn.is-pinned:focus-visible {
+    background: color-mix(in srgb, var(--canvas-dir-color-pinned, #eab308) 18%, transparent);
+    color: var(--canvas-dir-color-pinned, #eab308);
+    transition: none;
+}
+
+/* 置顶区域里的取消置顶按钮使用红色。 */
 .canvas-dir-unpin-btn {
     color: #ef4444;
 }
 
-.canvas-dir-pin-btn.is-pinned:hover,
-.canvas-dir-pin-btn.is-pinned:focus-visible,
 .canvas-dir-unpin-btn:hover,
 .canvas-dir-unpin-btn:focus-visible {
     background: color-mix(in srgb, #ef4444 18%, transparent);

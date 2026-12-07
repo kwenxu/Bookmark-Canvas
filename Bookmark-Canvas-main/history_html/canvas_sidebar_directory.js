@@ -131,6 +131,13 @@
     return !!(node && node.key && node.target && !node.placeholder && !isRootDirectoryCategory(node));
   }
 
+  function supportsDirectoryInfoOverview(target) {
+    if (!target) return false;
+    const kind = normalizeText(target.kind);
+    return ['permanent-main', 'permanent-copy', 'temp-section'].includes(kind)
+      || (kind === 'md-node' && normalizeText(target.subtype) !== 'card-group');
+  }
+
   function buildAreaSearchScopeForNode(node) {
     if (!node || node.placeholder || (!node.target && !node.searchTarget)) return null;
     const target = node.searchTarget || node.target;
@@ -2697,6 +2704,8 @@
       key: node.key,
       code: node.code,
       title: node.title,
+      color: node.color || '',
+      defaultColor: node.defaultColor || '',
       preview: node.preview || '',
       target: node.target ? {
         kind: node.target.kind || '',
@@ -2830,8 +2839,9 @@
     const showPinControl = options.showPinControl !== false;
     const unpinKey = normalizeText(options.unpinKey);
     const resolvedAreaSearchScope = areaSearchScope || buildAreaSearchScopeForNode(node);
+    const overviewTarget = supportsDirectoryInfoOverview(node.target);
 
-    if (!hasDelete && !isGroup && !(pinnable && showPinControl) && !resolvedAreaSearchScope && !unpinKey) return null;
+    if (!hasDelete && !isGroup && !(pinnable && showPinControl) && !resolvedAreaSearchScope && !unpinKey && !overviewTarget) return null;
 
     const deleteWrap = document.createElement('span');
     deleteWrap.className = 'canvas-dir-folder-delete-wrap';
@@ -2888,6 +2898,19 @@
       searchBtn.innerHTML = '<i class="fas fa-search" aria-hidden="true"></i>';
       deleteWrap.appendChild(searchBtn);
       nodeAreaSearchScopeMap.set(node.key, resolvedAreaSearchScope);
+    }
+
+    if (overviewTarget && !deleteUiOpen) {
+      const overviewBtn = document.createElement('button');
+      overviewBtn.type = 'button';
+      overviewBtn.className = 'canvas-dir-info-overview-btn';
+      overviewBtn.dataset.nodeOverviewKey = node.key;
+      const overviewTitle = t('查看信息大图', 'Open information view');
+      overviewBtn.setAttribute('aria-label', overviewTitle);
+      overviewBtn.title = overviewTitle;
+      overviewBtn.dataset.tooltip = overviewTitle;
+      overviewBtn.innerHTML = '<i class="fas fa-book-open" aria-hidden="true"></i>';
+      deleteWrap.appendChild(overviewBtn);
     }
 
     if (hasDelete) {
@@ -3105,10 +3128,13 @@
     const hasControls = !!(
       (node.showDeleteControl && node.deleteAction) ||
       canPinNode(node) ||
-      areaSearchScope
+      areaSearchScope || supportsDirectoryInfoOverview(node.target)
     );
     if (hasControls) {
       btn.classList.add('canvas-dir-item-btn-has-delete');
+      if (supportsDirectoryInfoOverview(node.target)) {
+        btn.classList.add('canvas-dir-item-btn-has-overview');
+      }
     }
 
     item.appendChild(btn);
@@ -4335,7 +4361,51 @@
     }
   }
 
+  function openDirectoryInfoOverview(target) {
+    const module = getCanvasModule();
+    if (!supportsDirectoryInfoOverview(target) || !module || typeof module.openInfoOverview !== 'function') return false;
+    let element = resolveDirectoryTargetElement(target);
+    if (!element && typeof module.materializeMaximizedNodeFromDescriptor === 'function') {
+      const descriptor = target.kind === 'permanent-main' ? { type: 'permanent' }
+        : target.kind === 'permanent-copy' ? { type: 'permanent-copy', copyId: target.copyId }
+        : target.kind === 'md-node' ? { type: 'md-node', id: target.nodeId }
+        : { type: 'temp-node', id: target.sectionId };
+      element = module.materializeMaximizedNodeFromDescriptor(descriptor);
+    }
+    return element ? module.openInfoOverview(element) : false;
+  }
+
+  function openDirectoryAreaSearch(scope) {
+    if (!scope || typeof global.triggerAreaSearch !== 'function') return;
+    const fullscreenElement = document.querySelector('.canvas-node-maximized');
+    const fullscreenId = normalizeText(fullscreenElement && fullscreenElement.id);
+    const scopeContainsFullscreen = !!fullscreenId && scope.memberIds.some((id) => {
+      const value = normalizeText(id);
+      return value === fullscreenId || value === `permanent-section-copy-${fullscreenId}`;
+    });
+    if (fullscreenElement && !scopeContainsFullscreen) {
+      const currentMode = global.searchUiState && global.searchUiState.activeMode;
+      const module = getCanvasModule();
+      if (module && typeof module.toggleElementFullscreen === 'function') {
+        module.toggleElementFullscreen(fullscreenElement);
+        if (currentMode && typeof global.setSearchMode === 'function' && global.searchUiState.activeMode !== currentMode) {
+          global.setSearchMode(currentMode, { source: 'user' });
+        }
+      }
+    }
+    global.triggerAreaSearch(scope);
+  }
+
   function handleRootClick(event) {
+    const overviewBtn = event && event.target && event.target.closest
+      ? event.target.closest('.canvas-dir-info-overview-btn') : null;
+    if (overviewBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      const target = resolveNodeTarget(overviewBtn.dataset.nodeOverviewKey);
+      if (target) openDirectoryInfoOverview(target);
+      return;
+    }
     const areaSearchBtn = event && event.target && event.target.closest
       ? event.target.closest('.canvas-dir-area-search-btn')
       : null;
@@ -4344,25 +4414,7 @@
       event.stopPropagation();
       const nodeKey = areaSearchBtn.dataset.nodeAreaSearchKey;
       const scope = nodeKey ? nodeAreaSearchScopeMap.get(nodeKey) : null;
-      if (scope && typeof global.triggerAreaSearch === 'function') {
-        const fullscreenElement = document.querySelector('.canvas-node-maximized');
-        const fullscreenId = normalizeText(fullscreenElement && fullscreenElement.id);
-        const scopeContainsFullscreen = !!fullscreenId && scope.memberIds.some((id) => {
-          const value = normalizeText(id);
-          return value === fullscreenId || value === `permanent-section-copy-${fullscreenId}`;
-        });
-        if (fullscreenElement && !scopeContainsFullscreen) {
-          const currentMode = global.searchUiState && global.searchUiState.activeMode;
-          const module = getCanvasModule();
-          if (module && typeof module.toggleElementFullscreen === 'function') {
-            module.toggleElementFullscreen(fullscreenElement);
-            if (currentMode && typeof global.setSearchMode === 'function' && global.searchUiState.activeMode !== currentMode) {
-              global.setSearchMode(currentMode, { source: 'user' });
-            }
-          }
-        }
-        global.triggerAreaSearch(scope);
-      }
+      openDirectoryAreaSearch(scope);
       return;
     }
 
@@ -5024,7 +5076,7 @@
     summary.className = 'canvas-dir-pinned-summary canvas-dir-folder-summary-btn';
     summary.dataset.nodeKey = 'folder-pinned';
     summary.title = isEn ? `Pinned (${pinnedNodes.length})` : `置顶 (${pinnedNodes.length})`;
-    summary.dataset.miniTooltipTitle = summary.title;
+    summary.dataset.miniTooltipTitle = isEn ? 'Pinned area' : '置顶区域';
 
     const iconWrap = document.createElement('span');
     iconWrap.className = 'canvas-dir-icon';
@@ -5097,6 +5149,9 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'canvas-dir-item-btn canvas-dir-pinned-item-btn canvas-dir-item-btn-has-delete';
+      if (supportsDirectoryInfoOverview(node.target)) {
+        btn.classList.add('canvas-dir-item-btn-has-overview');
+      }
       btn.dataset.nodeKey = node.key;
       if (node.variant) btn.dataset.nodeVariant = node.variant;
       if (node.defaultColor) {
@@ -8410,6 +8465,38 @@
   let activeMiniActionsTrigger = null;
   let miniActionsHideTimer = null;
   let miniActionTooltipId = 0;
+  let miniEntryTooltip = null;
+
+  function hideMiniEntryTooltip() {
+    if (!miniEntryTooltip) return;
+    const owner = miniEntryTooltip.__owner;
+    if (owner) owner.removeAttribute('aria-describedby');
+    miniEntryTooltip.remove();
+    miniEntryTooltip = null;
+  }
+
+  function showMiniEntryTooltip(button, text) {
+    hideMiniEntryTooltip();
+    if (!button || !button.isConnected || !text) return;
+    const tooltip = document.createElement('span');
+    tooltip.className = 'sidebar-mini-floating-action-tooltip';
+    tooltip.id = `sidebarMiniActionTooltip${++miniActionTooltipId}`;
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.textContent = text;
+    tooltip.__owner = button;
+    button.setAttribute('aria-describedby', tooltip.id);
+    document.body.appendChild(tooltip);
+    miniEntryTooltip = tooltip;
+    const buttonRect = button.getBoundingClientRect();
+    const tipRect = tooltip.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, buttonRect.right - tipRect.width));
+    const above = buttonRect.top - tipRect.height - 7;
+    const placeBelow = above < 8;
+    const top = placeBelow ? Math.min(window.innerHeight - tipRect.height - 8, buttonRect.bottom + 7) : above;
+    tooltip.classList.toggle('is-below', placeBelow);
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.max(8, Math.round(top))}px`;
+  }
 
   function getMiniActionsTarget(target) {
     const sidebar = document.getElementById('sidebar');
@@ -8450,18 +8537,48 @@
       : directoryRow.querySelector(':scope > .canvas-dir-item-delete-wrap');
     const actionSelector = [
       '.canvas-dir-pin-btn', '.canvas-dir-unpin-btn', '.canvas-dir-folder-locate',
-      '.canvas-dir-area-search-btn', '.canvas-dir-folder-delete', '.canvas-dir-folder-delete-current',
+      '.canvas-dir-area-search-btn', '.canvas-dir-info-overview-btn', '.canvas-dir-folder-delete', '.canvas-dir-folder-delete-current',
       '.canvas-dir-folder-delete-all', '.canvas-dir-folder-delete-confirm', '.canvas-dir-folder-delete-cancel'
     ].join(',');
     const actions = actionWrap ? Array.from(actionWrap.querySelectorAll(actionSelector)) : [];
     actions.push(...Array.from(directoryRow.querySelectorAll(':scope > summary > .canvas-dir-pinned-copy-btn')));
-    if (!actions.length) return null;
+    const overviewEntries = [];
+    const nodeKey = isFolder ? normalizeText(directoryRow.dataset.nodeKey) : '';
+    if (ROOT_DIRECTORY_CATEGORY_KEYS.has(nodeKey)) {
+      const node = directoryNodeDataMap.get(nodeKey);
+      const seen = new Set();
+      const walk = entry => {
+        if (!entry) return;
+        const target = entry.target;
+        const kind = normalizeText(target && target.kind);
+        const isGroup = kind === 'md-node' && normalizeText(target.subtype) === 'card-group';
+        const matchesCategory = nodeKey === 'folder-permanent' ? ['permanent-main', 'permanent-copy'].includes(kind)
+          : nodeKey === 'folder-temporary' ? kind === 'temp-section'
+          : nodeKey === 'folder-blank' ? kind === 'md-node' && !isGroup
+          : nodeKey === 'folder-other' ? kind === 'edge'
+          : nodeKey === 'folder-card-groups' && isGroup;
+        if (matchesCategory && !entry.placeholder) {
+          const id = `${kind}:${target.copyId || target.sectionId || target.nodeId || target.edgeId || ''}`;
+          if (!seen.has(id)) {
+            seen.add(id);
+            overviewEntries.push(entry);
+          }
+        }
+        if (Array.isArray(entry.children)) entry.children.forEach(walk);
+      };
+      if (node && Array.isArray(node.children)) node.children.forEach(walk);
+    }
+    if (!actions.length && !overviewEntries.length) return null;
     const focusTarget = directoryRow.querySelector(':scope > summary, :scope > .canvas-dir-item-btn');
     const titleElement = focusTarget && focusTarget.querySelector('.canvas-dir-title');
-    const title = titleElement
-      ? titleElement.textContent.trim()
-      : normalizeText(focusTarget && (focusTarget.dataset.miniTooltipTitle || focusTarget.getAttribute('title')));
-    return { trigger: directoryRow, focusTarget: focusTarget || directoryRow, actions, title, type: 'directory' };
+    const title = nodeKey === 'folder-pinned'
+      ? t('置顶区域', 'Pinned area')
+      : titleElement
+        ? titleElement.textContent.trim()
+        : normalizeText(focusTarget && (focusTarget.dataset.miniTooltipTitle || focusTarget.getAttribute('title')));
+    const titleColor = (focusTarget && focusTarget.style && focusTarget.style.getPropertyValue('--canvas-dir-node-color').trim())
+      || (nodeKey === 'folder-pinned' ? getDirectoryColorTokens().pinned : '');
+    return { trigger: directoryRow, focusTarget: focusTarget || directoryRow, actions, overviewEntries, title, titleColor, type: 'directory', isCategory: ROOT_DIRECTORY_CATEGORY_KEYS.has(nodeKey) };
   }
 
   function getMiniActionsRestoreIdentity(trigger) {
@@ -8483,10 +8600,11 @@
     if (!classes) return '';
     if (classes.contains('rename-btn')) return t('重命名', 'Rename');
     if (classes.contains('search-btn') || classes.contains('canvas-dir-area-search-btn')) return t('局部搜索', 'Search in this area');
+    if (classes.contains('canvas-dir-info-overview-btn')) return t('查看信息大图', 'Open information view');
     if (classes.contains('copy-btn') || classes.contains('canvas-dir-pinned-copy-btn')) return t('复制', 'Copy');
     if (classes.contains('save-btn')) return t('保存当前视野', 'Save current viewport');
     if (classes.contains('locate-btn') || classes.contains('canvas-dir-folder-locate')) return t('定位', 'Locate');
-    if (classes.contains('canvas-dir-pin-btn')) return t('置顶', 'Pin');
+    if (classes.contains('canvas-dir-pin-btn')) return classes.contains('is-pinned') ? t('取消置顶', 'Unpin') : t('置顶', 'Pin');
     if (classes.contains('canvas-dir-unpin-btn')) return t('取消置顶', 'Unpin');
     if (classes.contains('canvas-dir-folder-delete-current')) return t('仅删除当前', 'Delete current only');
     if (classes.contains('canvas-dir-folder-delete-all')) return t('删除当前及子级', 'Delete current and children');
@@ -8514,6 +8632,7 @@
   }
 
   function hideSidebarMiniActionsPopover(immediate = false) {
+    hideMiniEntryTooltip();
     if (miniActionsHideTimer) {
       clearTimeout(miniActionsHideTimer);
       miniActionsHideTimer = null;
@@ -8547,17 +8666,22 @@
     const info = target && target.trigger
       ? target
       : getMiniActionsTarget(target);
-    if (!info || !info.trigger || !info.actions.length) return;
+    if (!info || !info.trigger || (!info.actions.length && !(info.overviewEntries && info.overviewEntries.length))) return;
     if (activeMiniActionsTrigger === info.trigger && miniActionsPopover) return;
 
     hideSidebarMiniActionsPopover(true);
     hideSidebarMiniTooltip(true);
     const popover = document.createElement('div');
-    popover.className = `sidebar-mini-actions-popover${info.type === 'anchor' ? ' is-anchor-actions' : ' is-directory-actions'}`;
+    popover.className = `sidebar-mini-actions-popover${info.type === 'anchor' ? ' is-anchor-actions' : ' is-directory-actions'}${info.isCategory ? ' is-category-actions' : ''}`;
+    if (info.type === 'directory') {
+      const pinnedColor = global.getComputedStyle(info.trigger).getPropertyValue('--canvas-dir-color-pinned').trim();
+      if (pinnedColor) popover.style.setProperty('--canvas-dir-color-pinned', pinnedColor);
+    }
     popover.setAttribute('role', 'group');
     popover.setAttribute('aria-label', info.type === 'anchor'
       ? (isEnglish() ? 'Anchor actions' : '锚点操作')
       : (isEnglish() ? 'Directory actions' : '目录操作'));
+    let categoryTitleRow = null;
     if (info.title) {
       if (info.type === 'anchor') {
         const titleRow = document.createElement('div');
@@ -8598,7 +8722,15 @@
         const title = document.createElement('div');
         title.className = 'sidebar-mini-actions-title';
         title.textContent = info.title;
-        popover.appendChild(title);
+        if (info.titleColor) title.style.color = info.titleColor;
+        if (info.isCategory) {
+          categoryTitleRow = document.createElement('div');
+          categoryTitleRow.className = 'sidebar-mini-actions-title-row';
+          categoryTitleRow.appendChild(title);
+          popover.appendChild(categoryTitleRow);
+        } else {
+          popover.appendChild(title);
+        }
       }
     }
     const actionRow = document.createElement('div');
@@ -8636,7 +8768,71 @@
       });
       actionRow.appendChild(button);
     });
-    popover.appendChild(actionRow);
+    if (categoryTitleRow) categoryTitleRow.appendChild(actionRow);
+    else popover.appendChild(actionRow);
+    if (info.overviewEntries && info.overviewEntries.length) {
+      const entries = document.createElement('div');
+      entries.className = 'sidebar-mini-overview-entries';
+      entries.addEventListener('scroll', hideMiniEntryTooltip, { passive: true });
+      entries.setAttribute('role', 'group');
+      entries.setAttribute('aria-label', t('候选项目', 'Available items'));
+      info.overviewEntries.forEach(entry => {
+        const row = document.createElement('div');
+        row.className = 'sidebar-mini-overview-entry';
+        const locateEntry = () => {
+          if (!switchFullscreenNodeByDirectoryTarget(entry.target)) locateTarget(entry.target, 'fit');
+        };
+        row.addEventListener('click', event => {
+          if (event.target.closest('.sidebar-mini-entry-action')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          hideSidebarMiniActionsPopover(true);
+          locateEntry();
+        });
+        const label = document.createElement('button');
+        label.type = 'button';
+        label.className = 'sidebar-mini-overview-entry-title';
+        label.textContent = entry.title || '';
+        if (entry.color) label.style.color = entry.color;
+        label.title = [entry.title, entry.preview].filter(Boolean).join(' · ');
+        label.setAttribute('aria-label', `${entry.title} · ${t('定位并放大', 'Locate and zoom')}`);
+        row.appendChild(label);
+        const addAction = (action, title, icon, styleClass, callback) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = `sidebar-mini-entry-action sidebar-mini-entry-${action} ${styleClass}`;
+          button.setAttribute('aria-label', `${entry.title} · ${title}`);
+          const glyph = document.createElement('i');
+          glyph.className = icon;
+          glyph.setAttribute('aria-hidden', 'true');
+          button.appendChild(glyph);
+          button.addEventListener('pointerenter', () => showMiniEntryTooltip(button, title));
+          button.addEventListener('pointerleave', hideMiniEntryTooltip);
+          button.addEventListener('focus', () => showMiniEntryTooltip(button, title));
+          button.addEventListener('blur', hideMiniEntryTooltip);
+          button.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            hideSidebarMiniActionsPopover(true);
+            callback();
+          });
+          row.appendChild(button);
+        };
+        addAction('locate', t('定位并放大', 'Locate and zoom'), 'fas fa-search-plus', 'canvas-dir-folder-locate', locateEntry);
+        const scope = buildAreaSearchScopeForNode(entry);
+        if (scope) addAction('search', t('在此范围搜索', 'Search in scope'), 'fas fa-search', 'canvas-dir-area-search-btn', () => openDirectoryAreaSearch(scope));
+        if (canPinNode(entry)) {
+          const pinned = isNodeKeyPinned(entry.key);
+          addAction('pin', pinned ? t('取消置顶', 'Unpin') : t('置顶', 'Pin to top'), 'fas fa-thumbtack', 'canvas-dir-pin-btn', () => togglePinnedNodeKey(entry.key));
+          if (pinned) row.lastElementChild.classList.add('is-pinned');
+        }
+        if (supportsDirectoryInfoOverview(entry.target)) {
+          addAction('overview', t('查看信息大图', 'Open information view'), 'fas fa-book-open', 'canvas-dir-info-overview-btn', () => openDirectoryInfoOverview(entry.target));
+        }
+        entries.appendChild(row);
+      });
+      popover.appendChild(entries);
+    }
 
     document.body.appendChild(popover);
     miniActionsPopover = popover;
@@ -8753,7 +8949,10 @@
     window.addEventListener('resize', () => {
       if (activeMiniActionsTrigger) positionSidebarMiniActionsPopover(activeMiniActionsTrigger);
     });
-    window.addEventListener('scroll', () => hideSidebarMiniActionsPopover(true), true);
+    window.addEventListener('scroll', (event) => {
+      if (miniActionsPopover && event.target && event.target.nodeType && miniActionsPopover.contains(event.target)) return;
+      hideSidebarMiniActionsPopover(true);
+    }, true);
   }
 
   function ensureMiniTooltipElement() {

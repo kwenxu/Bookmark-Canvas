@@ -1,6 +1,8 @@
 /* Information-view columns decorate the live bookmark tree only while it is open. */
 (function (root) {
     'use strict';
+    let settingsSequence = 0;
+    let scrollSequence = 0;
 
     function attach(card) {
         if (!card || !card.querySelector('.bookmark-tree')) return () => {};
@@ -13,12 +15,480 @@
         let visitIndex = null;
         let closed = false;
         let frame = 0;
+        let midnightTimer = 0;
+        const resizeCleanups = new Set();
+        const settingsCleanups = new Set();
+        const scrollControllers = new Map();
         let generation = 0;
         let savedTreeIndex = null;
+        const timeSettings = { created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' } };
+        const colorSettingsKey = 'canvasInfoOverviewVisitColors';
+        const defaultTiers = [
+            { threshold: 10, color: null, defaultKey: 'warm' },
+            { threshold: 50, color: null, defaultKey: 'strong' },
+            { threshold: 100, color: null, defaultKey: 'deep' },
+            { threshold: 150, color: null, defaultKey: 'deepest' },
+            { threshold: 200, color: null, defaultKey: 'extra' },
+            { threshold: 300, color: null, defaultKey: 'maximum' }
+        ];
+        const maxTiers = 8;
+        let storedColors = null;
+        try { storedColors = JSON.parse(root.localStorage.getItem(colorSettingsKey) || 'null'); } catch (_) { }
+        const validTier = tier => tier && Number.isInteger(tier.threshold) && tier.threshold >= 1 && tier.threshold <= 1000000000 && (tier.color === null || /^#[\da-f]{6}$/i.test(tier.color)) && defaultTiers.some(item => item.defaultKey === tier.defaultKey);
+        const validStoredTiers = storedColors && Array.isArray(storedColors.tiers) && storedColors.tiers.length > 0 && storedColors.tiers.length <= maxTiers && storedColors.tiers.every(validTier) && new Set(storedColors.tiers.map(tier => tier.threshold)).size === storedColors.tiers.length;
+        const oldDefaults = validStoredTiers && [2, 4].includes(storedColors.tiers.length) && storedColors.tiers.every((tier, index) => tier.threshold === defaultTiers[index].threshold && tier.defaultKey === defaultTiers[index].defaultKey && tier.color === null);
+        const tiers = (validStoredTiers && !oldDefaults ? storedColors.tiers : defaultTiers).map(tier => ({ ...tier }));
+        if (validStoredTiers && !oldDefaults && !storedColors.version) {
+            tiers.slice().sort((a, b) => a.threshold - b.threshold).forEach((tier, index) => {
+                tier.defaultKey = defaultTiers[Math.min(index, defaultTiers.length - 1)].defaultKey;
+            });
+        }
+        if (validStoredTiers && !oldDefaults && (!storedColors.version || storedColors.version < 3)) {
+            defaultTiers.slice(3).forEach(tier => {
+                if (tiers.length < maxTiers && !tiers.some(existing => existing.threshold === tier.threshold)) tiers.push({ ...tier });
+            });
+            tiers.sort((a, b) => a.threshold - b.threshold);
+        }
+        const highlight = { visitsEnabled: storedColors && typeof storedColors.enabled === 'boolean' ? storedColors.enabled : true, tiers };
+        let windowIndex = null;
+        let windowStatus = 'ready';
+        let windowRevision = 0;
         const enabled = { created: true, visited: true, visits: true };
+        const layoutKey = 'canvasInfoOverviewColumnLayout';
+        const defaults = { order: ['created', 'visited', 'visits', 'tree'], widths: { created: 106, visited: 106, visits: 72, tree: 360 } };
+        let storedLayout = null;
+        try { storedLayout = JSON.parse(root.localStorage.getItem(layoutKey) || 'null'); } catch (_) { }
+        const order = storedLayout && Array.isArray(storedLayout.order) && storedLayout.order.length === 4 && defaults.order.every(key => storedLayout.order.includes(key)) ? storedLayout.order.slice() : defaults.order.slice();
+        const widths = { ...defaults.widths };
+        defaults.order.forEach(key => {
+            const value = Number(storedLayout && storedLayout.widths && storedLayout.widths[key]);
+            if (Number.isFinite(value) && value >= (key === 'tree' ? 180 : 50) && value <= 1600) widths[key] = value;
+        });
         const trees = new Set();
         const locale = isEn ? 'en-US' : 'zh-CN';
         const dateFormatter = new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', day: '2-digit' });
+        let appliedOrder = '';
+
+        function saveLayout() {
+            try { root.localStorage.setItem(layoutKey, JSON.stringify({ order, widths })); } catch (_) { }
+        }
+
+        function saveHighlight() {
+            try { root.localStorage.setItem(colorSettingsKey, JSON.stringify({ version: 3, enabled: highlight.visitsEnabled, tiers: highlight.tiers.map(({ threshold, color, defaultKey }) => ({ threshold, color, defaultKey })) })); } catch (_) { }
+        }
+
+        function applyLayout() {
+            const before = order.slice(0, order.indexOf('tree')).reduce((sum, key) => sum + (enabled[key] ? widths[key] : 0), 0);
+            const after = order.slice(order.indexOf('tree') + 1).reduce((sum, key) => sum + (enabled[key] ? widths[key] : 0), 0);
+            card.style.setProperty('--canvas-info-before-width', `${before}px`);
+            card.style.setProperty('--canvas-info-after-width', `${after}px`);
+            card.style.setProperty('--canvas-info-tree-width', `${widths.tree}px`);
+            order.forEach((key, index) => {
+                card.style.setProperty(`--canvas-info-${key}-position`, String(index + 1));
+                if (key !== 'tree') card.style.setProperty(`--canvas-info-${key}-size`, `${widths[key]}px`);
+            });
+            card.style.setProperty('--canvas-info-grid-template', order.map(key => `var(--canvas-info-${key}-width)`).join(' '));
+            const signature = order.join(',');
+            if (signature !== appliedOrder) {
+                appliedOrder = signature;
+                const focused = document.activeElement;
+                card.querySelectorAll('.canvas-info-metrics-header .canvas-info-metrics-columns, .canvas-info-metrics').forEach(container => {
+                    const parts = order.map(key => container.querySelector(`:scope > .canvas-info-metric-${key}`)).filter(Boolean);
+                    parts.forEach((part, index) => {
+                        const before = container.children[index] || null;
+                        if (before === part) return;
+                        if (typeof container.moveBefore === 'function' && part.isConnected) container.moveBefore(part, before);
+                        else container.insertBefore(part, before);
+                    });
+                });
+                if (focused && focused.isConnected && document.activeElement !== focused && typeof focused.focus === 'function') focused.focus({ preventScroll: true });
+            }
+            scrollControllers.forEach(controller => controller.schedule());
+        }
+
+        function moveColumn(key, target) {
+            const from = order.indexOf(key);
+            const to = order.indexOf(target);
+            if (from < 0 || to < 0 || from === to) return;
+            order.splice(to, 0, order.splice(from, 1)[0]);
+            applyLayout();
+            saveLayout();
+        }
+
+        function moveColumnBefore(key, reference) {
+            const next = order.filter(value => value !== key);
+            const index = reference ? next.indexOf(reference) : next.length;
+            if (index < 0) return;
+            next.splice(index, 0, key);
+            if (next.every((value, i) => value === order[i])) return;
+            order.splice(0, order.length, ...next);
+            applyLayout();
+            saveLayout();
+        }
+
+        function timeRange(setting) {
+            if (setting.preset === 'all') return null;
+            const now = new Date();
+            let start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+            let end = new Date(start);
+            end.setDate(end.getDate() + 1);
+            if (setting.preset === 'custom') {
+                const parse = value => {
+                    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || '');
+                    if (!m) return null;
+                    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+                    return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null;
+                };
+                start = parse(setting.start);
+                end = parse(setting.end);
+                if (!start || !end || start > end) return null;
+                end.setDate(end.getDate() + 1);
+            } else start.setDate(start.getDate() - (Number(setting.preset) - 1));
+            return { start: +start, end: +end };
+        }
+
+        function inRange(value, setting) {
+            const bounds = timeRange(setting);
+            return !!bounds && Number(value) >= bounds.start && Number(value) < bounds.end;
+        }
+
+        async function updateVisitWindow() {
+            const revision = ++windowRevision;
+            const bounds = timeRange(timeSettings.counted);
+            if (!bounds) {
+                windowIndex = null;
+                windowStatus = 'ready';
+                card.querySelectorAll('.canvas-info-settings-status').forEach(note => { note.textContent = ''; });
+                schedule();
+                return;
+            }
+            const dayLabel = value => {
+                const d = new Date(value);
+                return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+            };
+            windowStatus = 'pending';
+            windowIndex = null;
+            schedule();
+            try {
+                if (!service || typeof service.ensureVisitWindow !== 'function') throw new Error('unavailable');
+                const result = await service.ensureVisitWindow({ start: dayLabel(bounds.start), end: dayLabel(bounds.end) });
+                if (closed || revision !== windowRevision) return;
+                windowIndex = result;
+                windowStatus = 'ready';
+            } catch (_) {
+                if (closed || revision !== windowRevision) return;
+                windowStatus = 'unavailable';
+            }
+            card.querySelectorAll('.canvas-info-settings-status').forEach(note => {
+                note.textContent = windowStatus === 'unavailable'
+                    ? (isEn ? 'Visit counts are unavailable for this period. Choose a recent period or Lifetime.' : '该时间范围的访问次数不可用，请选择较近的时间或累计。')
+                    : '';
+            });
+            schedule();
+        }
+
+        function createSettings() {
+            const settingsId = ++settingsSequence;
+            const details = document.createElement('details');
+            details.className = 'canvas-info-settings';
+            const summary = document.createElement('summary');
+            summary.textContent = isEn ? 'Settings' : '设置';
+            const panel = document.createElement('div');
+            panel.className = 'canvas-info-settings-panel';
+            const heading = document.createElement('div');
+            heading.className = 'canvas-info-settings-heading';
+            const headingText = document.createElement('strong');
+            headingText.textContent = isEn ? 'Settings' : '设置';
+            const help = document.createElement('button');
+            help.type = 'button';
+            help.className = 'canvas-temp-bubble-help-btn canvas-info-settings-help';
+            const helpIcon = document.createElement('i');
+            helpIcon.className = 'fas fa-question-circle';
+            helpIcon.setAttribute('aria-hidden', 'true');
+            help.appendChild(helpIcon);
+            help.setAttribute('aria-label', isEn ? 'Column layout help' : '表头操作说明');
+            help.title = isEn ? 'Column layout help' : '表头操作说明';
+            help.setAttribute('aria-expanded', 'false');
+            const description = document.createElement('p');
+            description.className = 'canvas-info-settings-help-text';
+            description.id = `canvas-info-settings-help-${settingsId}`;
+            description.hidden = true;
+            description.textContent = isEn
+                ? 'Drag a column heading to change its position. Drag its right edge to adjust its width. The layout is saved on this device.'
+                : '拖动表头可调整列顺序；拖动表头右边缘可调整列宽。布局会保存在本设备。';
+            help.setAttribute('aria-controls', description.id);
+            help.addEventListener('click', () => {
+                description.hidden = !description.hidden;
+                help.setAttribute('aria-expanded', String(!description.hidden));
+                help.classList.toggle('active', !description.hidden);
+                positionPanel();
+            });
+            const dismiss = document.createElement('button');
+            dismiss.type = 'button';
+            dismiss.className = 'canvas-info-settings-dismiss';
+            dismiss.textContent = '×';
+            dismiss.setAttribute('aria-label', isEn ? 'Close settings' : '关闭设置');
+            dismiss.addEventListener('click', () => { details.open = false; summary.focus(); });
+            heading.append(headingText, help, dismiss);
+            panel.append(heading, description);
+            let positionFrame = 0;
+            function positionPanel() {
+                if (!details.open || closed) return;
+                if (positionFrame) root.cancelAnimationFrame(positionFrame);
+                positionFrame = root.requestAnimationFrame(() => {
+                    positionFrame = 0;
+                    if (!details.open || closed) return;
+                    const sheet = card.closest('.canvas-info-lightbox-sheet');
+                    const scale = sheet && sheet.offsetWidth ? sheet.getBoundingClientRect().width / sheet.offsetWidth : 1;
+                    panel.style.transform = '';
+                    const rect = panel.getBoundingClientRect();
+                    const maxBottom = root.innerHeight - 70;
+                    let dy = Math.min(0, maxBottom - rect.bottom);
+                    if (rect.top + dy < 12) dy = 12 - rect.top;
+                    let dx = Math.min(0, root.innerWidth - 12 - rect.right);
+                    if (rect.left + dx < 12) dx = 12 - rect.left;
+                    panel.style.transform = `translate(${dx / (scale || 1)}px, ${dy / (scale || 1)}px)`;
+                });
+            }
+            details.addEventListener('toggle', positionPanel);
+            panel.addEventListener('click', positionPanel);
+            root.addEventListener('resize', positionPanel);
+            const onWheel = event => { if (details.open && !panel.contains(event.target)) positionPanel(); };
+            root.addEventListener('wheel', onWheel, true);
+            settingsCleanups.add(() => {
+                if (positionFrame) root.cancelAnimationFrame(positionFrame);
+                root.removeEventListener('resize', positionPanel);
+                root.removeEventListener('wheel', onWheel, true);
+            });
+            const sectionTitle = text => {
+                const section = document.createElement('div');
+                section.className = 'canvas-search-filter-section-title canvas-info-settings-section-title';
+                section.textContent = text;
+                panel.appendChild(section);
+            };
+            sectionTitle(isEn ? 'Time range' : '时间范围');
+            const choices = [['all', isEn ? 'All' : '全部'], ['7', isEn ? '7 days' : '近7天'], ['30', isEn ? '30 days' : '近30天'], ['90', isEn ? '90 days' : '近90天'], ['custom', isEn ? 'Custom' : '自定义']];
+            ['created', 'visited', 'counted'].forEach(key => {
+                const field = document.createElement('fieldset');
+                const legend = document.createElement('legend');
+                legend.textContent = labels[key === 'counted' ? 'visits' : key];
+                field.appendChild(legend);
+                const row = document.createElement('div');
+                row.className = 'canvas-info-settings-choices';
+                const dates = document.createElement('div');
+                dates.className = 'canvas-info-settings-dates';
+                dates.hidden = true;
+                const error = document.createElement('span');
+                error.className = 'canvas-info-settings-error';
+                error.id = `canvas-info-dates-${settingsId}-${key}-error`;
+                error.setAttribute('role', 'alert');
+                const fields = document.createElement('div');
+                fields.className = 'canvas-info-date-fields';
+                function dateEditor(name) {
+                    const editor = document.createElement('fieldset');
+                    editor.className = 'canvas-info-date-editor';
+                    const title = document.createElement('legend');
+                    title.textContent = name === 'start' ? (isEn ? 'Start date' : '开始日期') : (isEn ? 'End date (inclusive)' : '结束日期（含当天）');
+                    const parts = document.createElement('div');
+                    parts.className = 'canvas-search-date-parts';
+                    parts.lang = isEn ? 'en-US' : 'zh-CN';
+                    const inputs = {};
+                    const labels = isEn ? { year: 'Year', month: 'Month', day: 'Day' } : { year: '年', month: '月', day: '日' };
+                    (isEn ? ['month', 'day', 'year'] : ['year', 'month', 'day']).forEach(part => {
+                        const label = document.createElement('label');
+                        label.className = `canvas-search-date-part is-${part}`;
+                        const input = document.createElement('input');
+                        input.type = 'text';
+                        input.className = 'canvas-temp-custom-input';
+                        input.id = `canvas-info-dates-${settingsId}-${key}-${name}-${part}`;
+                        input.dataset.datePart = part;
+                        input.inputMode = 'numeric';
+                        input.autocomplete = 'off';
+                        input.maxLength = part === 'year' ? 4 : 2;
+                        input.pattern = part === 'year' ? '[0-9]{4}' : '[0-9]{1,2}';
+                        input.required = true;
+                        input.placeholder = isEn ? ({ year: 'YYYY', month: 'MM', day: 'DD' })[part] : labels[part];
+                        input.setAttribute('aria-describedby', error.id);
+                        input.addEventListener('input', () => {
+                            error.textContent = '';
+                            dates.querySelectorAll('[aria-invalid]').forEach(field => field.removeAttribute('aria-invalid'));
+                        });
+                        label.htmlFor = input.id;
+                        const labelText = document.createElement('span');
+                        labelText.textContent = labels[part];
+                        label.append(labelText, input);
+                        parts.appendChild(label);
+                        inputs[part] = input;
+                    });
+                    editor.append(title, parts);
+                    return {
+                        element: editor,
+                        inputs,
+                        set(value) {
+                            const [year, month, day] = value.split('-');
+                            inputs.year.value = year || '';
+                            inputs.month.value = month || '';
+                            inputs.day.value = day || '';
+                        },
+                        value() {
+                            const year = inputs.year.value.trim(), month = inputs.month.value.trim(), day = inputs.day.value.trim();
+                            return /^\d{4}$/.test(year) && /^\d{1,2}$/.test(month) && /^\d{1,2}$/.test(day)
+                                ? `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : '';
+                        }
+                    };
+                }
+                const start = dateEditor('start');
+                const end = dateEditor('end');
+                fields.append(start.element, end.element);
+                const apply = document.createElement('button');
+                apply.type = 'button';
+                apply.textContent = isEn ? 'Apply' : '应用';
+                dates.append(fields, error, apply);
+                let initialized = false;
+                function initializeDates() {
+                    if (initialized) return;
+                    initialized = true;
+                    const now = new Date();
+                    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                    start.set(timeSettings[key].start || String(now.getFullYear()));
+                    end.set(timeSettings[key].end || today);
+                }
+                const setActive = preset => row.querySelectorAll('button').forEach(btn => {
+                    const active = btn.dataset.preset === preset;
+                    btn.setAttribute('aria-pressed', String(active));
+                    btn.classList.toggle('active', active);
+                });
+                const commit = value => {
+                    timeSettings[key] = value;
+                    setActive(value.preset);
+                    if (key === 'counted') updateVisitWindow(); else schedule();
+                };
+                choices.forEach(([preset, name]) => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = `canvas-temp-bubble-chip${preset === 'all' ? ' active' : ''}`;
+                    btn.dataset.preset = preset;
+                    btn.textContent = key === 'counted' && preset === 'all' ? (isEn ? 'Lifetime' : '累计') : name;
+                    btn.setAttribute('aria-pressed', String(preset === 'all'));
+                    btn.addEventListener('click', () => {
+                        dates.hidden = preset !== 'custom';
+                        if (preset !== 'custom') commit({ preset });
+                        else { initializeDates(); start.inputs.month.focus(); }
+                    });
+                    row.appendChild(btn);
+                });
+                apply.addEventListener('click', () => {
+                    const value = { preset: 'custom', start: start.value(), end: end.value() };
+                    if (!timeRange(value)) {
+                        error.textContent = isEn ? 'Enter valid dates with the start on or before the end.' : '请填写有效的起止日期，开始日期不能晚于结束日期。';
+                        const target = !timeRange({ preset: 'custom', start: value.start, end: value.start }) ? start : end;
+                        const invalid = Object.values(target.inputs).find(input => !input.checkValidity()) || target.inputs.day;
+                        invalid.setAttribute('aria-invalid', 'true');
+                        invalid.focus();
+                        return;
+                    }
+                    error.textContent = '';
+                    dates.querySelectorAll('[aria-invalid]').forEach(input => input.removeAttribute('aria-invalid'));
+                    commit(value);
+                });
+                field.append(row, dates);
+                panel.appendChild(field);
+            });
+            sectionTitle(isEn ? 'Highlight' : '高亮');
+            const thresholdRow = document.createElement('div');
+            thresholdRow.className = 'canvas-info-visit-threshold';
+            const enableLabel = document.createElement('label');
+            const enabledInput = document.createElement('input');
+            enabledInput.type = 'checkbox';
+            enabledInput.checked = highlight.visitsEnabled;
+            enableLabel.append(enabledInput, document.createTextNode(isEn ? 'Emphasize visits' : '访问较多'));
+            thresholdRow.appendChild(enableLabel);
+            const tierList = document.createElement('div');
+            tierList.className = 'canvas-info-visit-tiers';
+            const addTier = document.createElement('button');
+            addTier.type = 'button';
+            addTier.className = 'canvas-info-visit-add';
+            addTier.textContent = isEn ? '+ Add level' : '+ 添加档位';
+            function renderTiers() {
+                tierList.replaceChildren();
+                highlight.tiers.forEach((tier, index) => {
+                    const group = document.createElement('div');
+                    const row = document.createElement('div');
+                    row.className = 'canvas-info-visit-tier';
+                    const thresholdLabel = document.createElement('label');
+                    const threshold = document.createElement('input');
+                    threshold.type = 'number';
+                    threshold.id = `canvas-info-visits-threshold-${settingsId}-${index}`;
+                    threshold.name = 'visit-threshold';
+                    threshold.min = '1';
+                    threshold.max = '1000000000';
+                    threshold.step = '1';
+                    threshold.value = String(tier.threshold);
+                    threshold.disabled = !highlight.visitsEnabled;
+                    thresholdLabel.htmlFor = threshold.id;
+                    thresholdLabel.textContent = isEn ? 'At least' : '达到';
+                    const unit = document.createElement('span');
+                    unit.textContent = isEn ? 'visits' : '次以上';
+                    const color = document.createElement('input');
+                    color.type = 'color';
+                    const fallbackColors = { warm: '#a85b14', strong: '#9f4b15', deep: '#923b14', deepest: '#842e13', extra: '#752110', maximum: '#68150d' };
+                    color.value = tier.color || root.getComputedStyle(card).getPropertyValue(`--canvas-info-visit-${tier.defaultKey}`).trim() || fallbackColors[tier.defaultKey];
+                    color.disabled = !highlight.visitsEnabled;
+                    color.setAttribute('aria-label', isEn ? `Color for level ${index + 1}` : `第 ${index + 1} 档数字颜色`);
+                    color.title = isEn ? 'Choose a number color' : '选择数字颜色';
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.className = 'canvas-info-visit-remove';
+                    remove.textContent = '×';
+                    remove.title = isEn ? 'Remove level' : '删除档位';
+                    remove.setAttribute('aria-label', isEn ? `Remove level ${index + 1}` : `删除第 ${index + 1} 档`);
+                    remove.disabled = !highlight.visitsEnabled || highlight.tiers.length === 1;
+                    const error = document.createElement('div');
+                    error.className = 'canvas-info-settings-error';
+                    error.id = `${threshold.id}-error`;
+                    error.setAttribute('role', 'alert');
+                    threshold.setAttribute('aria-describedby', error.id);
+                    threshold.addEventListener('input', () => { error.textContent = ''; threshold.removeAttribute('aria-invalid'); });
+                    threshold.addEventListener('change', () => {
+                        const value = Number(threshold.value);
+                        if (!threshold.value || !Number.isInteger(value) || value < 1 || value > 1000000000 || highlight.tiers.some(other => other !== tier && other.threshold === value)) {
+                            error.textContent = isEn ? 'Enter a unique whole number from 1 to 1,000,000,000.' : '请输入不重复的 1 到 10 亿之间的整数。';
+                            threshold.setAttribute('aria-invalid', 'true');
+                            return;
+                        }
+                        error.textContent = '';
+                        threshold.removeAttribute('aria-invalid');
+                        tier.threshold = value;
+                        saveHighlight();
+                        schedule();
+                    });
+                    color.addEventListener('input', () => { tier.color = color.value; saveHighlight(); schedule(); });
+                    remove.addEventListener('click', () => { highlight.tiers.splice(index, 1); saveHighlight(); renderTiers(); schedule(); addTier.focus(); });
+                    row.append(thresholdLabel, threshold, unit, color, remove);
+                    group.append(row, error);
+                    tierList.appendChild(group);
+                });
+                addTier.disabled = !highlight.visitsEnabled || highlight.tiers.length >= maxTiers;
+            }
+            enabledInput.addEventListener('change', () => { highlight.visitsEnabled = enabledInput.checked; saveHighlight(); renderTiers(); schedule(); });
+            addTier.addEventListener('click', () => {
+                const highest = Math.max(...highlight.tiers.map(tier => tier.threshold));
+                let next = Math.min(1000000000, highest + 50);
+                while (highlight.tiers.some(tier => tier.threshold === next)) next--;
+                highlight.tiers.push({ threshold: next, color: null, defaultKey: 'maximum' });
+                saveHighlight();
+                renderTiers();
+                tierList.lastElementChild.querySelector('input[type="number"]').focus();
+                schedule();
+            });
+            renderTiers();
+            const note = document.createElement('div');
+            note.className = 'canvas-info-settings-status canvas-info-settings-error';
+            note.setAttribute('role', 'status');
+            panel.append(thresholdRow, tierList, addTier, note);
+            details.append(summary, panel);
+            return details;
+        }
 
         function buildIndex(nodes) {
             const map = new Map();
@@ -46,6 +516,161 @@
             return { temporary, nodes: nodes || savedTreeIndex || new Map() };
         }
 
+        function setupTopScroll(tree, header) {
+            const body = tree.closest('.temp-node-body, .permanent-section-body');
+            if (!body || tree.parentElement !== body || body.parentElement !== card || scrollControllers.has(body)) return;
+            const bar = document.createElement('div');
+            bar.className = 'canvas-info-top-scroll';
+            bar.setAttribute('role', 'scrollbar');
+            bar.setAttribute('aria-label', isEn ? 'Scroll bookmark columns horizontally' : '横向滚动书签列');
+            bar.setAttribute('aria-orientation', 'horizontal');
+            bar.setAttribute('aria-valuemin', '0');
+            const originalBodyId = body.getAttribute('id');
+            if (!originalBodyId) body.id = `canvas-info-scroll-body-${++scrollSequence}`;
+            bar.setAttribute('aria-controls', body.id);
+            bar.tabIndex = 0;
+            bar.hidden = true;
+            const thumb = document.createElement('div');
+            thumb.className = 'canvas-info-top-scroll-thumb';
+            bar.appendChild(thumb);
+            const controls = document.createElement('div');
+            controls.className = 'canvas-info-control-row';
+            controls.append(header.querySelector('.canvas-info-settings'), header.querySelector('.canvas-info-fields'));
+            card.insertBefore(bar, body);
+            card.insertBefore(controls, body);
+            card.classList.add('canvas-info-external-controls');
+            let pending = 0, dragFrame = 0, drag = null;
+            let metrics = { range: 0, trackWidth: 0, thumbWidth: 0, travel: 0 };
+            const syncThumb = () => {
+                const position = metrics.range ? Math.max(0, Math.min(metrics.range, body.scrollLeft)) : 0;
+                const left = metrics.range ? position / metrics.range * metrics.travel : 0;
+                thumb.style.transform = `translateX(${left}px)`;
+                bar.setAttribute('aria-valuemax', String(Math.round(metrics.range)));
+                bar.setAttribute('aria-valuenow', String(Math.round(position)));
+                bar.setAttribute('aria-valuetext', `${metrics.range ? Math.round(position / metrics.range * 100) : 0}%`);
+            };
+            const update = () => {
+                pending = 0;
+                if (closed) return;
+                const style = root.getComputedStyle(body);
+                const range = Math.max(0, body.scrollWidth - body.clientWidth);
+                const active = /^(auto|scroll)$/.test(style.overflowX) && range > 1;
+                if (bar.hidden === active) bar.hidden = !active;
+                body.classList.toggle('canvas-info-top-scroll-host', active);
+                controls.style.marginLeft = `${parseFloat(style.paddingLeft) || 0}px`;
+                controls.style.marginRight = `${parseFloat(style.paddingRight) || 0}px`;
+                bar.style.width = `${Math.max(0, body.clientWidth)}px`;
+                if (!active) return;
+                const trackWidth = bar.clientWidth || body.clientWidth;
+                const visualWidth = bar.getBoundingClientRect().width || trackWidth;
+                const scale = trackWidth > 0 ? visualWidth / trackWidth : 1;
+                const minThumb = 32 / (scale || 1);
+                const thumbWidth = Math.min(trackWidth, Math.max(minThumb, (body.clientWidth / body.scrollWidth) * trackWidth));
+                metrics = { range, trackWidth, thumbWidth, travel: Math.max(0, trackWidth - thumbWidth) };
+                thumb.style.width = `${thumbWidth}px`;
+                syncThumb();
+            };
+            const schedule = () => { if (!pending) pending = root.requestAnimationFrame(update); };
+            const setScroll = value => { body.scrollLeft = Math.max(0, Math.min(metrics.range, value)); syncThumb(); };
+            const onTrack = event => {
+                if (event.button !== 0 || thumb.contains(event.target) || !metrics.travel) return;
+                const rect = bar.getBoundingClientRect();
+                const width = rect.width || metrics.trackWidth;
+                const pointer = (event.clientX - rect.left) * metrics.trackWidth / width;
+                setScroll((pointer - metrics.thumbWidth / 2) / metrics.travel * metrics.range);
+                event.preventDefault();
+                event.stopPropagation();
+            };
+            const onKey = event => {
+                let next = body.scrollLeft;
+                if (event.key === 'ArrowLeft') next -= 40;
+                else if (event.key === 'ArrowRight') next += 40;
+                else if (event.key === 'PageUp') next -= body.clientWidth;
+                else if (event.key === 'PageDown') next += body.clientWidth;
+                else if (event.key === 'Home') next = 0;
+                else if (event.key === 'End') next = metrics.range;
+                else return;
+                setScroll(next);
+                event.preventDefault();
+                event.stopPropagation();
+            };
+            const onWheel = event => {
+                if (event.ctrlKey || event.metaKey || (typeof isCustomCtrlKeyPressed === 'function' && isCustomCtrlKeyPressed(event))) return;
+                const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? body.clientWidth : 1;
+                const delta = (event.deltaX || event.deltaY) * factor;
+                if (!delta) return;
+                setScroll(body.scrollLeft + delta);
+                event.preventDefault();
+                event.stopPropagation();
+            };
+            const applyDrag = () => {
+                dragFrame = 0;
+                if (drag) setScroll(drag.next);
+            };
+            const moveDrag = event => {
+                if (!drag || event.pointerId !== drag.pointerId) return;
+                const delta = (event.clientX - drag.startX) / drag.visualTravel * drag.range;
+                drag.next = Math.max(0, Math.min(drag.range, drag.startScroll + delta));
+                if (!dragFrame) dragFrame = root.requestAnimationFrame(applyDrag);
+                event.preventDefault();
+            };
+            const endDrag = event => {
+                if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+                if (dragFrame) { root.cancelAnimationFrame(dragFrame); dragFrame = 0; setScroll(drag.next); }
+                const pointerId = drag.pointerId;
+                drag = null;
+                bar.classList.remove('is-dragging');
+                try { if (thumb.hasPointerCapture && thumb.hasPointerCapture(pointerId)) thumb.releasePointerCapture(pointerId); } catch (_) { }
+                root.removeEventListener('pointermove', moveDrag, true);
+                root.removeEventListener('pointerup', endDrag, true);
+                root.removeEventListener('pointercancel', endDrag, true);
+            };
+            const startDrag = event => {
+                if (event.button !== 0 || !metrics.travel) return;
+                const rect = bar.getBoundingClientRect();
+                const actualScale = metrics.trackWidth ? (rect.width || metrics.trackWidth) / metrics.trackWidth : 1;
+                drag = { pointerId: event.pointerId, startX: event.clientX, startScroll: body.scrollLeft, next: body.scrollLeft,
+                    visualTravel: metrics.travel * (actualScale || 1), range: metrics.range };
+                bar.classList.add('is-dragging');
+                try { thumb.setPointerCapture(event.pointerId); } catch (_) { }
+                root.addEventListener('pointermove', moveDrag, true);
+                root.addEventListener('pointerup', endDrag, true);
+                root.addEventListener('pointercancel', endDrag, true);
+                event.preventDefault();
+                event.stopPropagation();
+            };
+            bar.addEventListener('pointerdown', onTrack);
+            bar.addEventListener('keydown', onKey);
+            bar.addEventListener('wheel', onWheel, { passive: false });
+            thumb.addEventListener('pointerdown', startDrag);
+            thumb.addEventListener('lostpointercapture', endDrag);
+            body.addEventListener('scroll', syncThumb, { passive: true });
+            root.addEventListener('resize', schedule);
+            const observer = typeof root.ResizeObserver === 'function' ? new root.ResizeObserver(schedule) : null;
+            if (observer) { observer.observe(body); observer.observe(tree); observer.observe(card); }
+            scrollControllers.set(body, {
+                schedule,
+                cleanup() {
+                    endDrag();
+                    if (pending) root.cancelAnimationFrame(pending);
+                    if (observer) observer.disconnect();
+                    root.removeEventListener('resize', schedule);
+                    bar.removeEventListener('pointerdown', onTrack);
+                    bar.removeEventListener('keydown', onKey);
+                    bar.removeEventListener('wheel', onWheel);
+                    thumb.removeEventListener('pointerdown', startDrag);
+                    thumb.removeEventListener('lostpointercapture', endDrag);
+                    body.removeEventListener('scroll', syncThumb);
+                    body.classList.remove('canvas-info-top-scroll-host');
+                    if (!originalBodyId) body.removeAttribute('id');
+                    bar.remove();
+                    controls.remove();
+                    card.classList.remove('canvas-info-external-controls');
+                }
+            });
+            schedule();
+        }
+
         function createHeader(tree) {
             let header = tree.querySelector(':scope > .canvas-info-metrics-header');
             if (header) return;
@@ -53,16 +678,113 @@
             header.className = 'canvas-info-metrics-header';
             const columns = document.createElement('div');
             columns.className = 'canvas-info-metrics-columns';
-            columns.setAttribute('aria-hidden', 'true');
-            ['created', 'visited', 'visits'].forEach(key => {
+            order.forEach(key => {
                 const label = document.createElement('span');
                 label.className = `canvas-info-metric-${key}`;
-                label.textContent = labels[key];
+                label.dataset.column = key;
+                label.appendChild(document.createTextNode(labels[key]));
+                label.addEventListener('pointerdown', event => {
+                    if (event.button !== 0 || event.target.closest('button')) return;
+                    const startX = event.clientX, startY = event.clientY, pointerId = event.pointerId;
+                    let dragging = false, hasPosition = false, reference = null, marker = null;
+                    const sheet = card.closest('.canvas-info-lightbox-sheet');
+                    const scale = sheet && sheet.offsetWidth ? sheet.getBoundingClientRect().width / sheet.offsetWidth : 1;
+                    columns.querySelectorAll('[data-column]').forEach(item => {
+                        if (typeof item.getAnimations === 'function') item.getAnimations().forEach(animation => animation.finish());
+                    });
+                    const activate = () => { dragging = true; label.classList.add('is-dragging'); };
+                    const holdTimer = root.setTimeout(activate, 200);
+                    try { label.setPointerCapture(pointerId); } catch (_) { }
+                    const move = e => {
+                        if (e.pointerId !== pointerId) return;
+                        if (!dragging && Math.hypot(e.clientX - startX, e.clientY - startY) < 10) return;
+                        if (!dragging) { root.clearTimeout(holdTimer); activate(); }
+                        hasPosition = true;
+                        label.style.translate = `${(e.clientX - startX) / (scale || 1)}px 0`;
+                        const siblings = order.filter(value => value !== key && (value === 'tree' || enabled[value])).map(value => columns.querySelector(`[data-column="${value}"]`)).filter(Boolean);
+                        const next = siblings.find(item => { const r = item.getBoundingClientRect(); return e.clientX < r.left + r.width / 2; }) || null;
+                        reference = next ? next.dataset.column : null;
+                        const remaining = order.filter(value => value !== key);
+                        const insertAt = reference ? remaining.indexOf(reference) : remaining.length;
+                        remaining.splice(insertAt, 0, key);
+                        const changed = remaining.some((value, i) => value !== order[i]);
+                        if (!marker) {
+                            marker = document.createElement('div');
+                            marker.className = 'canvas-info-column-drop-marker';
+                            marker.setAttribute('aria-hidden', 'true');
+                            columns.appendChild(marker);
+                        }
+                        const boundary = next ? next.getBoundingClientRect().left : (siblings.length ? siblings[siblings.length - 1].getBoundingClientRect().right : e.clientX);
+                        marker.style.left = `${(boundary - columns.getBoundingClientRect().left) / (scale || 1)}px`;
+                        marker.hidden = !changed;
+                    };
+                    const finish = e => {
+                        if (e && e.pointerId !== pointerId) return;
+                        root.clearTimeout(holdTimer);
+                        const items = [...columns.querySelectorAll('[data-column]')];
+                        const oldRects = dragging ? items.map(item => item.getBoundingClientRect()) : [];
+                        root.removeEventListener('pointermove', move, true);
+                        root.removeEventListener('pointerup', finish, true);
+                        root.removeEventListener('pointercancel', cancel, true);
+                        root.removeEventListener('keydown', onKey, true);
+                        label.removeEventListener('lostpointercapture', cancel);
+                        resizeCleanups.delete(cancel);
+                        label.classList.remove('is-dragging');
+                        label.style.removeProperty('translate');
+                        if (marker) marker.remove();
+                        try { if (label.hasPointerCapture(pointerId)) label.releasePointerCapture(pointerId); } catch (_) { }
+                        if (e && e.type === 'pointerup' && dragging && hasPosition) moveColumnBefore(key, reference);
+                        const reduced = typeof root.matchMedia === 'function' && root.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                        if (dragging && !reduced) items.forEach((item, index) => {
+                            if (typeof item.animate !== 'function') return;
+                            const dx = (oldRects[index].left - item.getBoundingClientRect().left) / (scale || 1);
+                            if (Math.abs(dx) > 0.5) item.animate([{ translate: `${dx}px 0` }, { translate: '0 0' }], { duration: 160, easing: 'ease-out' });
+                        });
+                    };
+                    const cancel = () => finish();
+                    const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cancel(); } };
+                    resizeCleanups.add(cancel);
+                    root.addEventListener('pointermove', move, true);
+                    root.addEventListener('pointerup', finish, true);
+                    root.addEventListener('pointercancel', cancel, true);
+                    root.addEventListener('keydown', onKey, true);
+                    label.addEventListener('lostpointercapture', cancel);
+                    event.preventDefault();
+                    event.stopPropagation();
+                });
+                const earlier = document.createElement('button');
+                const later = document.createElement('button');
+                earlier.type = later.type = 'button';
+                earlier.className = later.className = 'canvas-info-column-move';
+                earlier.textContent = '‹'; later.textContent = '›';
+                earlier.setAttribute('aria-label', `${labels[key]} ${isEn ? 'move left' : '左移'}`);
+                later.setAttribute('aria-label', `${labels[key]} ${isEn ? 'move right' : '右移'}`);
+                earlier.addEventListener('click', () => moveColumn(key, order[order.indexOf(key) - 1]));
+                later.addEventListener('click', () => moveColumn(key, order[order.indexOf(key) + 1]));
+                const resize = document.createElement('button');
+                resize.type = 'button';
+                resize.className = 'canvas-info-column-resize';
+                resize.setAttribute('aria-label', `${labels[key]} ${isEn ? 'column width; use arrow keys' : '列宽，使用方向键调整'}`);
+                resize.title = isEn ? 'Drag to resize' : '拖动调整列宽';
+                const changeWidth = value => { widths[key] = Math.min(1600, Math.max(key === 'tree' ? 180 : 50, Math.round(value))); applyLayout(); };
+                resize.addEventListener('pointerdown', event => {
+                    if (event.button !== 0) return;
+                    const start = event.clientX, initial = widths[key];
+                    const sheet = card.closest('.canvas-info-lightbox-sheet');
+                    const scale = sheet && sheet.offsetWidth ? sheet.getBoundingClientRect().width / sheet.offsetWidth : 1;
+                    const move = e => changeWidth(initial + (e.clientX - start) / (scale || 1));
+                    const up = () => { root.removeEventListener('pointermove', move, true); root.removeEventListener('pointerup', up, true); root.removeEventListener('pointercancel', up, true); resizeCleanups.delete(up); saveLayout(); };
+                    resizeCleanups.add(up);
+                    root.addEventListener('pointermove', move, true); root.addEventListener('pointerup', up, true); root.addEventListener('pointercancel', up, true);
+                    event.preventDefault(); event.stopPropagation();
+                });
+                resize.addEventListener('keydown', event => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                    changeWidth(widths[key] + (event.key === 'ArrowRight' ? 10 : -10)); saveLayout(); event.preventDefault(); event.stopPropagation();
+                });
+                label.append(earlier, later, resize);
                 columns.appendChild(label);
             });
-            const treeLabel = document.createElement('span');
-            treeLabel.className = 'canvas-info-metrics-tree-label';
-            treeLabel.textContent = labels.tree;
             const fields = document.createElement('details');
             fields.className = 'canvas-info-fields';
             const summary = document.createElement('summary');
@@ -78,14 +800,16 @@
                 input.addEventListener('change', () => {
                     enabled[key] = input.checked;
                     card.classList.toggle(`canvas-info-hide-${key}`, !input.checked);
+                    applyLayout();
                 });
                 label.append(input, document.createTextNode(labels[key]));
                 panel.appendChild(label);
             });
             fields.appendChild(panel);
-            header.append(columns, treeLabel, fields);
+            header.append(columns, createSettings(), fields);
             tree.prepend(header);
             trees.add(tree);
+            setupTopScroll(tree, header);
         }
 
         function indentation(row, tree, styleCache) {
@@ -125,7 +849,7 @@
                 metrics = document.createElement('span');
                 metrics.className = 'canvas-info-metrics canvas-info-metrics-columns';
                 metrics.addEventListener('click', event => event.stopPropagation());
-                ['created', 'visited', 'visits'].forEach(key => {
+                order.filter(key => key !== 'tree').forEach(key => {
                     const part = document.createElement('span');
                     part.className = `canvas-info-metric-${key}`;
                     const label = document.createElement('span');
@@ -137,16 +861,19 @@
                 });
                 row.prepend(metrics);
             }
-            metrics.style.setProperty('--canvas-info-indent', `${indentation(row, tree, styleCache)}px`);
+            const indent = `${indentation(row, tree, styleCache)}px`;
+            metrics.style.setProperty('--canvas-info-indent', indent);
+            row.style.setProperty('--canvas-info-row-indent', indent);
             let created = null;
             try { if (typeof getBookmarkItemCreationTime === 'function') created = getBookmarkItemCreationTime(forDate); } catch (_) { }
             cell(metrics, 'created', (created && created.dateOnly) || '—', (created && created.text) || labels.unknown);
+            metrics.querySelector('.canvas-info-metric-created').classList.toggle('is-match', !!created && inRange(created.timestamp, timeSettings.created));
 
             let stats = null;
             if (status === 'ready' && service && typeof service.getBookmarkStatsFromIndex === 'function' && (!isFolder || raw)) {
                 if (statsCache.has(item)) stats = statsCache.get(item);
                 else {
-                    try { stats = service.getBookmarkStatsFromIndex(item, visitIndex); } catch (_) { }
+                    try { stats = service.getBookmarkStatsFromIndex(item, timeSettings.counted.preset === 'all' ? visitIndex : windowIndex); } catch (_) { }
                     statsCache.set(item, stats);
                 }
             }
@@ -155,10 +882,23 @@
             const last = rawLast > 0 && Number.isFinite(new Date(rawLast).getTime()) ? rawLast : 0;
             const count = Number(stats && stats.visitCount) || 0;
             const lastText = last > 0 ? dateFormatter.format(new Date(last)) : (waiting ? '…' : '—');
-            const countText = count > 0 ? count.toLocaleString(locale) : (waiting ? '…' : '—');
+            const countPending = timeSettings.counted.preset !== 'all' && windowStatus !== 'ready';
+            const countText = countPending ? (windowStatus === 'pending' ? '…' : '—') : count > 0 ? count.toLocaleString(locale) : (waiting ? '…' : '—');
             const missing = waiting ? labels.pending : (stats ? labels.empty : labels.unknown);
             cell(metrics, 'visited', lastText, last > 0 ? new Date(last).toLocaleString(locale) : missing);
-            cell(metrics, 'visits', countText, stats && isFolder ? labels.folder : (count > 0 ? labels.visits : missing), isFolder ? labels.folder : labels.visits);
+            metrics.querySelector('.canvas-info-metric-visited').classList.toggle('is-match', inRange(last, timeSettings.visited));
+            cell(metrics, 'visits', countText, countPending && windowStatus === 'unavailable' ? (isEn ? 'This visit period is unavailable' : '该时间范围的访问次数不可用') : stats && isFolder ? labels.folder : (count > 0 ? labels.visits : missing), isFolder ? labels.folder : labels.visits);
+            const visitsTarget = metrics.querySelector('.canvas-info-metric-visits');
+            const match = highlight.visitsEnabled && !!stats && !waiting && !countPending
+                ? highlight.tiers.reduce((best, tier) => count >= tier.threshold && (!best || tier.threshold > best.threshold) ? tier : best, null)
+                : null;
+            visitsTarget.classList.toggle('is-count-match', !!match);
+            if (match) {
+                visitsTarget.style.setProperty('--canvas-info-visit-color', match.color || `var(--canvas-info-visit-${match.defaultKey})`);
+                const description = isEn ? `At least ${match.threshold} visits` : `达到 ${match.threshold} 次`;
+                visitsTarget.title += ` · ${description}`;
+                visitsTarget.querySelector('.canvas-info-metric-label').textContent = `${isFolder ? labels.folder : labels.visits}（${description}）：`;
+            } else visitsTarget.style.removeProperty('--canvas-info-visit-color');
         }
 
         function refresh() {
@@ -178,10 +918,12 @@
                 const end = Math.min(cursor + 80, work.length);
                 while (cursor < end) {
                     const { row, tree } = work[cursor++];
-                    if (card.contains(row)) decorate(row, tree, indexes, styleCache, statsCache);
+                    if (card.contains(row)) {
+                        decorate(row, tree, indexes, styleCache, statsCache);
+                    }
                 }
                 if (cursor < work.length) frame = root.requestAnimationFrame(batch);
-                else frame = 0;
+                else { frame = 0; scrollControllers.forEach(controller => controller.schedule()); }
             }
             batch();
         }
@@ -205,11 +947,23 @@
                 status = 'ready';
                 // The service may replace its map after a background reconciliation.
                 visitIndex = null;
+                if (timeSettings.counted.preset !== 'all') updateVisitWindow();
             }
             schedule();
         };
         root.addEventListener('canvas-history-stats-updated', onStats);
+        applyLayout();
         refresh();
+        function scheduleMidnight() {
+            const next = new Date();
+            next.setHours(24, 0, 0, 0);
+            midnightTimer = root.setTimeout(() => {
+                if (timeSettings.counted.preset !== 'all') updateVisitWindow();
+                else schedule();
+                scheduleMidnight();
+            }, Math.max(1, next.getTime() - Date.now()));
+        }
+        scheduleMidnight();
 
         if (typeof ensurePermanentBookmarkDateCacheLoaded === 'function' && !card.classList.contains('temp-canvas-node')) {
             (async () => { try { await ensurePermanentBookmarkDateCacheLoaded(); } catch (_) { } schedule(); })();
@@ -245,10 +999,17 @@
             observer.disconnect();
             root.removeEventListener('canvas-history-stats-updated', onStats);
             if (frame) root.cancelAnimationFrame(frame);
+            if (midnightTimer) root.clearTimeout(midnightTimer);
+            resizeCleanups.forEach(cleanup => cleanup());
+            settingsCleanups.forEach(cleanup => cleanup());
+            scrollControllers.forEach(controller => controller.cleanup());
+            scrollControllers.clear();
             trees.forEach(tree => {
+                tree.querySelectorAll('.tree-item[data-node-id]').forEach(row => row.style.removeProperty('--canvas-info-row-indent'));
                 tree.querySelectorAll('.canvas-info-metrics-header, .canvas-info-metrics').forEach(el => el.remove());
             });
             ['created', 'visited', 'visits'].forEach(key => card.classList.remove(`canvas-info-hide-${key}`));
+            ['before-width', 'after-width', 'tree-width', 'grid-template', ...defaults.order.map(key => `${key}-position`), ...defaults.order.filter(key => key !== 'tree').map(key => `${key}-size`)].forEach(key => card.style.removeProperty(`--canvas-info-${key}`));
         };
     }
 

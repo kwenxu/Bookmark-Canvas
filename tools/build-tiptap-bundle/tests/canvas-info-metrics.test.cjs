@@ -8,7 +8,7 @@ const { JSDOM } = require('jsdom');
 const source = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/canvas_info_metrics.js'), 'utf8');
 
 function fixture() {
-  const dom = new JSDOM('<!doctype html><div class="temp-canvas-node canvas-info-lightbox-card" data-section-id="s"><div class="bookmark-tree"><div class="tree-node"><div class="tree-item" data-node-id="folder" data-node-type="folder">Folder</div><div class="tree-children expanded"><div class="tree-node"><div class="tree-item" data-node-id="one" data-node-type="bookmark" data-node-url="https://one.example/">One</div></div></div></div></div></div>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  const dom = new JSDOM('<!doctype html><div class="temp-canvas-node canvas-info-lightbox-card" data-section-id="s"><div class="bookmark-tree"><div class="tree-node"><div class="tree-item" data-node-id="folder" data-node-type="folder">Folder</div><div class="tree-children expanded"><div class="tree-node"><div class="tree-item" data-node-id="one" data-node-type="bookmark" data-node-url="https://one.example/">One</div></div></div></div></div></div>', { url: 'https://example.test/', runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
   const folder = { id: 'folder', type: 'folder', dateAdded: 1735689600000, children: [{ id: 'one', type: 'bookmark', url: 'https://one.example/', dateAdded: 1735776000000 }] };
   let resolveStats;
@@ -26,7 +26,7 @@ function fixture() {
   window.getTempSection = () => ({ items: [folder] });
   window.getBookmarkItemCreationTime = ({ rawItem }) => {
     const value = rawItem.dateAdded;
-    return { dateOnly: value ? new Date(value).toISOString().slice(0, 10) : '', text: value ? new Date(value).toISOString() : '' };
+    return { timestamp: value || 0, dateOnly: value ? new Date(value).toISOString().slice(0, 10) : '', text: value ? new Date(value).toISOString() : '' };
   };
   vm.runInContext(source, dom.getInternalVMContext());
   return { dom, window, card: window.document.querySelector('.temp-canvas-node'), folder, requested, resolve: () => resolveStats(), urlMap };
@@ -38,8 +38,8 @@ test('three columns show creation, loading, and visit data for bookmarks and com
   const f = fixture();
   try {
     const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
-    const headers = [...f.card.querySelectorAll('.canvas-info-metrics-header .canvas-info-metrics-columns > span')].map(el => el.textContent);
-    assert.deepEqual(headers, ['创建时间', '最近访问', '访问次数']);
+    const headers = [...f.card.querySelectorAll('.canvas-info-metrics-header .canvas-info-metrics-columns > span')].map(el => el.firstChild.textContent);
+    assert.deepEqual(headers, ['创建时间', '最近访问', '访问次数', '书签树']);
     const row = f.card.querySelector('[data-node-id="one"]');
     assert.equal(row.querySelector('.canvas-info-metric-created .canvas-info-metric-value').textContent, '2025-01-02');
     assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '…');
@@ -91,5 +91,333 @@ test('closing before asynchronous statistics finish does not decorate the restor
     f.resolve();
     await waitFrame();
     assert.equal(f.card.querySelector('.canvas-info-metrics'), null);
+  } finally { f.dom.window.close(); }
+});
+
+test('top scrollbar matches the search track and supports zoomed drag, click, wheel, and keyboard', async () => {
+  for (const bodyClass of ['temp-node-body', 'permanent-section-body']) {
+    const f = fixture();
+    try {
+      const tree = f.card.querySelector('.bookmark-tree');
+      const body = f.window.document.createElement('div');
+      body.className = bodyClass;
+      body.style.overflowX = 'auto';
+      f.card.appendChild(body);
+      body.appendChild(tree);
+      let contentWidth = 700;
+      Object.defineProperty(body, 'clientWidth', { get: () => 300 });
+      Object.defineProperty(body, 'scrollWidth', { get: () => contentWidth });
+      const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+      await waitFrame();
+      const bar = f.card.querySelector('.canvas-info-top-scroll');
+      assert.ok(bar);
+      assert.ok(bar.nextElementSibling.classList.contains('canvas-info-control-row'));
+      assert.equal(bar.nextElementSibling.nextElementSibling, body);
+      assert.ok(bar.nextElementSibling.querySelector('.canvas-info-settings'));
+      assert.equal(bar.hidden, false);
+      assert.equal(bar.getAttribute('role'), 'scrollbar');
+      assert.equal(bar.getAttribute('aria-valuemax'), '400');
+      const thumb = bar.firstElementChild;
+      bar.getBoundingClientRect = () => ({ left: 100, width: 600 });
+      f.window.dispatchEvent(new f.window.Event('resize'));
+      await waitFrame();
+      body.scrollLeft = 230;
+      body.dispatchEvent(new f.window.Event('scroll'));
+      assert.equal(bar.getAttribute('aria-valuenow'), '230');
+      assert.match(thumb.style.transform, /translateX\(/);
+      bar.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 700, bubbles: true, cancelable: true }));
+      assert.equal(body.scrollLeft, 400);
+      bar.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+      assert.equal(body.scrollLeft, 0);
+      thumb.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 100, bubbles: true, cancelable: true }));
+      f.window.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 700, bubbles: true, cancelable: true }));
+      f.window.dispatchEvent(new f.window.MouseEvent('pointerup', { clientX: 700, bubbles: true }));
+      assert.equal(body.scrollLeft, 400);
+      const wheel = new f.window.WheelEvent('wheel', { deltaY: -50, bubbles: true, cancelable: true });
+      bar.dispatchEvent(wheel);
+      assert.equal(body.scrollLeft, 350);
+      assert.ok(wheel.defaultPrevented);
+      const zoom = new f.window.WheelEvent('wheel', { deltaY: -50, ctrlKey: true, bubbles: true, cancelable: true });
+      bar.dispatchEvent(zoom);
+      assert.equal(zoom.defaultPrevented, false);
+      contentWidth = 300;
+      f.window.dispatchEvent(new f.window.Event('resize'));
+      await waitFrame();
+      assert.equal(bar.hidden, true);
+      cleanup();
+      assert.equal(f.card.querySelector('.canvas-info-top-scroll'), null);
+      assert.ok(!body.classList.contains('canvas-info-top-scroll-host'));
+    } finally { f.dom.window.close(); }
+  }
+});
+
+test('time settings highlight dates without filtering the tree and use windowed counts', async () => {
+  const f = fixture();
+  try {
+    const now = Date.now();
+    f.folder.children[0].dateAdded = now;
+    let windowBounds;
+    const periodIndex = { urlMap: new f.window.Map() };
+    f.window.HistoryStatsService.ensureVisitWindow = async bounds => { windowBounds = bounds; return periodIndex; };
+    f.window.HistoryStatsService.getBookmarkStatsFromIndex = (node, index) => ({ visitCount: index === periodIndex ? 7 : 30, lastVisitTime: now });
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    f.resolve();
+    await waitFrame();
+    const settings = f.card.querySelectorAll('.canvas-info-settings-panel > fieldset');
+    settings[0].querySelector('[data-preset="7"]').click();
+    settings[1].querySelector('[data-preset="7"]').click();
+    settings[2].querySelector('[data-preset="7"]').click();
+    await waitFrame();
+    const row = f.card.querySelector('[data-node-id="one"]');
+    assert.ok(row.querySelector('.canvas-info-metric-created').classList.contains('is-match'));
+    assert.ok(row.querySelector('.canvas-info-metric-visited').classList.contains('is-match'));
+    assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '7');
+    const visits = row.querySelector('.canvas-info-metric-visits');
+    assert.ok(!visits.classList.contains('is-count-match'));
+    const threshold = f.card.querySelector('.canvas-info-visit-tier input[type="number"]');
+    threshold.value = '7';
+    threshold.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    const enabled = f.card.querySelector('.canvas-info-visit-threshold input[type="checkbox"]');
+    enabled.checked = true;
+    enabled.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    await waitFrame();
+    assert.ok(visits.classList.contains('is-count-match'));
+    assert.equal(windowBounds.end - windowBounds.start, 7 * 86400000);
+    assert.ok(f.card.querySelector('[data-node-id="folder"]'));
+    f.window.HistoryStatsService.ensureVisitWindow = async () => { throw new Error('visit-window-out-of-range'); };
+    settings[2].querySelector('[data-preset="90"]').click();
+    await waitFrame();
+    assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '—');
+    assert.match(f.card.querySelector('.canvas-info-settings-status').textContent, /不可用/);
+    cleanup();
+  } finally { f.dom.window.close(); }
+});
+
+for (const [lang, order] of [['zh_CN', ['year', 'month', 'day']], ['en', ['month', 'day', 'year']]]) {
+  test(`custom dates use search defaults and localized order (${lang})`, () => {
+    const f = fixture();
+    try {
+      f.window.currentLang = lang;
+      const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+      const settings = f.card.querySelectorAll('.canvas-info-settings-panel > fieldset');
+      const today = new Date();
+      for (const field of settings) {
+        field.querySelector('[data-preset="custom"]').click();
+        const editors = field.querySelectorAll('.canvas-info-date-editor');
+        assert.deepEqual([...editors[0].querySelectorAll('[data-date-part]')].map(input => input.dataset.datePart), order);
+        const part = (editor, name) => editor.querySelector(`[data-date-part="${name}"]`);
+        assert.equal(part(editors[0], 'year').value, String(today.getFullYear()));
+        assert.equal(part(editors[0], 'month').value, '');
+        assert.equal(part(editors[0], 'day').value, '');
+        assert.equal(part(editors[1], 'year').value, String(today.getFullYear()));
+        assert.equal(part(editors[1], 'month').value, String(today.getMonth() + 1).padStart(2, '0'));
+        assert.equal(part(editors[1], 'day').value, String(today.getDate()).padStart(2, '0'));
+        const apply = field.querySelector('.canvas-info-settings-dates > button');
+        apply.click();
+        assert.ok(field.querySelector('[aria-invalid="true"]'));
+        assert.ok(field.querySelector('.canvas-info-settings-error').textContent);
+        for (const [name, value] of Object.entries({ year: '2024', month: '2', day: '29' })) {
+          const input = part(editors[0], name);
+          input.value = value;
+          input.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+        }
+        for (const [name, value] of Object.entries({ year: '2024', month: '3', day: '1' })) part(editors[1], name).value = value;
+        apply.click();
+        assert.equal(field.querySelector('[data-preset="custom"]').getAttribute('aria-pressed'), 'true');
+        assert.equal(field.querySelector('.canvas-info-settings-error').textContent, '');
+      }
+      cleanup();
+    } finally { f.dom.window.close(); }
+  });
+}
+
+test('settings explain column editing and emphasize visit counts at a chosen threshold', async () => {
+  const f = fixture();
+  try {
+    const counts = { folder: 999, one: 10, two: 50, three: 8, four: 7, five: 6, six: 6, seven: 1, zero: 0 };
+    for (const id of ['two', 'three', 'four', 'five', 'six', 'seven', 'zero']) {
+      f.folder.children.push({ id, type: 'bookmark', url: `https://${id}.example/` });
+      const item = f.window.document.createElement('div');
+      item.className = 'tree-node';
+      item.innerHTML = `<div class="tree-item" data-node-id="${id}" data-node-type="bookmark" data-node-url="https://${id}.example/">${id}</div>`;
+      f.card.querySelector('.tree-children').appendChild(item);
+    }
+    f.window.HistoryStatsService.getBookmarkStatsFromIndex = node => ({ visitCount: counts[node.id], lastVisitTime: 0 });
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    f.resolve();
+    await waitFrame();
+    const help = f.card.querySelector('.canvas-info-settings-help');
+    const description = f.card.querySelector('.canvas-info-settings-help-text');
+    assert.ok(help.classList.contains('canvas-temp-bubble-help-btn'));
+    assert.ok(help.querySelector('.fa-question-circle'));
+    assert.ok(description.hidden);
+    help.click();
+    assert.equal(help.getAttribute('aria-expanded'), 'true');
+    assert.ok(help.classList.contains('active'));
+    assert.match(description.textContent, /表头.*列顺序.*列宽/);
+    help.click();
+    assert.equal(help.getAttribute('aria-expanded'), 'false');
+    assert.ok(!help.classList.contains('active'));
+    const enabled = f.card.querySelector('.canvas-info-visit-threshold input[type="checkbox"]');
+    assert.equal(enabled.checked, true);
+    assert.equal(f.card.querySelector('.canvas-info-settings-section-title').textContent, '时间范围');
+    assert.equal(f.card.querySelector('.canvas-info-settings-status').textContent, '');
+    const numbers = f.card.querySelectorAll('.canvas-info-visit-tier input[type="number"]');
+    assert.deepEqual([...numbers].map(input => input.value), ['10', '50', '100', '150', '200', '300']);
+    const visitCell = id => f.card.querySelector(`[data-node-id="${id}"] .canvas-info-metric-visits`);
+    assert.equal(visitCell('one').style.getPropertyValue('--canvas-info-visit-color'), 'var(--canvas-info-visit-warm)');
+    assert.equal(visitCell('folder').style.getPropertyValue('--canvas-info-visit-color'), 'var(--canvas-info-visit-maximum)');
+    const color = f.card.querySelectorAll('.canvas-info-visit-tier input[type="color"]')[1];
+    color.value = '#123456';
+    color.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+    await waitFrame();
+    assert.equal(visitCell('two').style.getPropertyValue('--canvas-info-visit-color'), '#123456');
+    assert.equal(visitCell('folder').style.getPropertyValue('--canvas-info-visit-color'), 'var(--canvas-info-visit-maximum)');
+    f.card.querySelector('.canvas-info-visit-add').click();
+    assert.equal(f.card.querySelectorAll('.canvas-info-visit-tier').length, 7);
+    f.card.querySelectorAll('.canvas-info-visit-remove')[6].click();
+    assert.equal(f.card.querySelectorAll('.canvas-info-visit-tier').length, 6);
+    const currentThreshold = f.card.querySelector('.canvas-info-visit-tier input[type="number"]');
+    currentThreshold.value = '6';
+    currentThreshold.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    await waitFrame();
+    const marked = id => f.card.querySelector(`[data-node-id="${id}"] .canvas-info-metric-visits`).classList.contains('is-count-match');
+    for (const id of ['folder', 'one', 'two', 'three', 'four', 'five', 'six']) assert.ok(marked(id), id);
+    for (const id of ['seven', 'zero']) assert.ok(!marked(id), id);
+    assert.match(f.card.querySelector('[data-node-id="six"] .canvas-info-metric-visits .canvas-info-metric-label').textContent, /达到 6 次/);
+    currentThreshold.value = '0';
+    currentThreshold.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    assert.equal(currentThreshold.getAttribute('aria-invalid'), 'true');
+    assert.match(f.window.document.getElementById(currentThreshold.getAttribute('aria-describedby')).textContent, /整数/);
+    currentThreshold.value = '10';
+    currentThreshold.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+    currentThreshold.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    await waitFrame();
+    assert.ok(marked('one'));
+    assert.ok(!marked('six'));
+    enabled.checked = false;
+    enabled.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    await waitFrame();
+    assert.ok(!marked('one'));
+    cleanup();
+    const restore = f.window.CanvasInfoMetrics.attach(f.card);
+    assert.equal(f.card.querySelector('.canvas-info-visit-threshold input[type="checkbox"]').checked, false);
+    assert.equal(f.card.querySelectorAll('.canvas-info-visit-tier input[type="color"]')[1].value, '#123456');
+    restore();
+  } finally { f.dom.window.close(); }
+});
+
+test('visit color levels use the highest matching threshold and upgrade untouched old defaults', async () => {
+  const f = fixture();
+  try {
+    f.window.localStorage.setItem('canvasInfoOverviewVisitColors', JSON.stringify({ enabled: false, tiers: [
+      { threshold: 10, color: null, defaultKey: 'warm' },
+      { threshold: 50, color: null, defaultKey: 'strong' }
+    ] }));
+    const counts = { folder: 300, one: 9, a: 10, b: 49, c: 50, d: 99, e: 100, g: 149, h: 150, i: 199, j: 200, k: 299, l: 300 };
+    for (const id of ['a', 'b', 'c', 'd', 'e', 'g', 'h', 'i', 'j', 'k', 'l']) {
+      f.folder.children.push({ id, type: 'bookmark', url: `https://${id}.example/` });
+      const item = f.window.document.createElement('div');
+      item.className = 'tree-node';
+      item.innerHTML = `<div class="tree-item" data-node-id="${id}" data-node-type="bookmark" data-node-url="https://${id}.example/">${id}</div>`;
+      f.card.querySelector('.tree-children').appendChild(item);
+    }
+    f.window.HistoryStatsService.getBookmarkStatsFromIndex = node => ({ visitCount: counts[node.id], lastVisitTime: 0 });
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    const enabled = f.card.querySelector('.canvas-info-visit-threshold input[type="checkbox"]');
+    assert.equal(enabled.checked, false);
+    assert.deepEqual([...f.card.querySelectorAll('.canvas-info-visit-tier input[type="number"]')].map(el => el.value), ['10', '50', '100', '150', '200', '300']);
+    enabled.checked = true;
+    enabled.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    f.resolve();
+    await waitFrame();
+    for (const [id, key] of Object.entries({ one: '', a: 'warm', b: 'warm', c: 'strong', d: 'strong', e: 'deep', g: 'deep', h: 'deepest', i: 'deepest', j: 'extra', k: 'extra', l: 'maximum', folder: 'maximum' })) {
+      const cell = f.card.querySelector(`[data-node-id="${id}"] .canvas-info-metric-visits`);
+      assert.equal(cell.style.getPropertyValue('--canvas-info-visit-color'), key ? `var(--canvas-info-visit-${key})` : '', id);
+    }
+    cleanup();
+  } finally { f.dom.window.close(); }
+});
+
+test('customized saved visit color levels remain unchanged', () => {
+  const f = fixture();
+  try {
+    const custom = [{ threshold: 20, color: '#123456', defaultKey: 'warm' }];
+    f.window.localStorage.setItem('canvasInfoOverviewVisitColors', JSON.stringify({ enabled: true, tiers: custom }));
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    assert.deepEqual([...f.card.querySelectorAll('.canvas-info-visit-tier input[type="number"]')].map(el => el.value), ['20', '150', '200', '300']);
+    assert.equal(f.card.querySelector('.canvas-info-visit-tier input[type="color"]').value, '#123456');
+    cleanup();
+  } finally { f.dom.window.close(); }
+});
+
+test('older added levels gain a color scale without changing thresholds or custom colors', () => {
+  const f = fixture();
+  try {
+    const old = [
+      { threshold: 10, color: null, defaultKey: 'warm' },
+      { threshold: 60, color: '#123456', defaultKey: 'strong' },
+      { threshold: 110, color: null, defaultKey: 'strong' },
+      { threshold: 160, color: null, defaultKey: 'strong' }
+    ];
+    f.window.localStorage.setItem('canvasInfoOverviewVisitColors', JSON.stringify({ enabled: true, tiers: old }));
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    assert.deepEqual([...f.card.querySelectorAll('.canvas-info-visit-tier input[type="number"]')].map(el => el.value), ['10', '60', '110', '150', '160', '200', '300']);
+    assert.deepEqual([...f.card.querySelectorAll('.canvas-info-visit-tier input[type="color"]')].map(el => el.value), ['#a85b14', '#123456', '#923b14', '#842e13', '#842e13', '#752110', '#68150d']);
+    cleanup();
+  } finally { f.dom.window.close(); }
+});
+
+test('all four columns can be reordered and resized with a persistent shared layout', () => {
+  const f = fixture();
+  try {
+    let cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    const treeHeader = f.card.querySelector('.canvas-info-metrics-header .canvas-info-metric-tree');
+    treeHeader.querySelector('.canvas-info-column-move').click();
+    treeHeader.querySelector('.canvas-info-column-resize').dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '3');
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-width'), '370px');
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-after-width'), '72px');
+    cleanup();
+    cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '3');
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-width'), '370px');
+    cleanup();
+  } finally { f.dom.window.close(); }
+});
+
+test('column drag and resize continue through the overview event boundary', () => {
+  const f = fixture();
+  try {
+    const overlay = f.window.document.createElement('div');
+    f.card.parentNode.insertBefore(overlay, f.card);
+    overlay.appendChild(f.card);
+    ['pointermove', 'pointerup'].forEach(type => overlay.addEventListener(type, event => event.stopPropagation()));
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    const headers = f.card.querySelector('.canvas-info-metrics-header');
+    const tree = headers.querySelector('[data-column="tree"]');
+    const visited = headers.querySelector('[data-column="visited"]');
+    headers.querySelectorAll('[data-column]').forEach((column, index) => {
+      column.getBoundingClientRect = () => ({ left: index * 100, right: (index + 1) * 100, width: 100 });
+    });
+    tree.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 300, bubbles: true, cancelable: true }));
+    visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 120, bubbles: true }));
+    assert.ok(tree.classList.contains('is-dragging'));
+    assert.ok(!headers.querySelector('.canvas-info-column-drop-marker').hidden);
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '4');
+    visited.dispatchEvent(new f.window.MouseEvent('pointerup', { clientX: 120, bubbles: true }));
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '2');
+    assert.deepEqual([...headers.querySelectorAll('[data-column]')].map(el => el.dataset.column), ['created', 'tree', 'visited', 'visits']);
+    tree.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 300, bubbles: true, cancelable: true }));
+    visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 500, bubbles: true }));
+    f.window.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    visited.dispatchEvent(new f.window.MouseEvent('pointerup', { clientX: 500, bubbles: true }));
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '2');
+    const resize = tree.querySelector('.canvas-info-column-resize');
+    resize.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 300, bubbles: true, cancelable: true }));
+    visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 350, bubbles: true }));
+    visited.dispatchEvent(new f.window.MouseEvent('pointerup', { clientX: 350, bubbles: true }));
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-width'), '410px');
+    cleanup();
   } finally { f.dom.window.close(); }
 });

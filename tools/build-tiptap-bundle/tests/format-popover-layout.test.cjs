@@ -167,6 +167,34 @@ test('layout compensates inherited CSS zoom without changing the card zoom setti
   assert.equal(card.style.getPropertyValue('--canvas-node-layout-zoom'), '1.3');
 });
 
+test('blank-card information view keeps the format toolbar fixed while the sheet moves and zooms', () => {
+  const { card, toolbar } = fixture('blank');
+  card.classList.remove('canvas-node-maximized');
+  card.classList.add('canvas-info-lightbox-card');
+  let anchor = rect(220, 200, 300, 35);
+  toolbar.getBoundingClientRect = () => anchor;
+  click(card.querySelector('[data-action="md-format-toggle"]'));
+  const pop = card.querySelector('.md-format-popover');
+  nativeLayer(pop);
+  Object.defineProperty(pop, 'offsetWidth', { get: () => 400 });
+  Object.defineProperty(pop, 'offsetHeight', { get: () => 36 });
+  pop.getBoundingClientRect = () => rect(0, 0, 400, 36);
+  pop.__formatLayout.close();
+  pop.__formatLayout.open();
+  const initial = [pop.style.left, pop.style.top];
+  anchor = rect(600, 410, 150, 18);
+  pop.__formatLayout.update();
+  assert.deepEqual([pop.style.left, pop.style.top], initial);
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 320 });
+  pop.__formatLayout.update();
+  assert.ok(parseFloat(pop.style.left) <= 320 - 8);
+  assert.ok(parseFloat(pop.style.left) >= 8);
+  pop.__formatLayout.close();
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+  pop.__formatLayout.open();
+  assert.notDeepEqual([pop.style.left, pop.style.top], initial, 'reopening anchors at the current card position');
+});
+
 test('native popover and layout listeners are removed on close and teardown', async () => {
   const { card, pop, isTopLayer, setBounds } = measuredLayout();
   click(pop.querySelector('[data-action="md-format-close"]'));

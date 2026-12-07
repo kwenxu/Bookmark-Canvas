@@ -6,6 +6,7 @@ const loadCanvasRuntime = require('./helpers/load-canvas-runtime.cjs');
 
 const source = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/bookmark_canvas_module.js'), 'utf8');
 const menuSource = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/bookmark_tree_context_menu.js'), 'utf8');
+const historySource = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/history.js'), 'utf8');
 function extract(name) {
   const start = source.indexOf(`function ${name}(`);
   const end = source.indexOf('\n}', start);
@@ -17,12 +18,15 @@ function fixture() {
   const runtime = loadCanvasRuntime();
   runtime.run(`
     let canvasInfoOverviewState = null;
-    function __wakeCanvasNodeFromLazyState() {}
+    function __wakeCanvasNodeFromLazyState(element) { element.classList.remove('low-detail-active'); }
     function restoreCanvasNodeLayout(element) { element.classList.remove('canvas-node-maximized'); }
     function __markCanvasSectionScrollPerfActive() {}
     function __shouldPreferSectionBodyWheel() { return true; }
+    ${extract('__finishPermanentSectionTreeLoad')}
     ${extract('__bindCanvasSectionScrollPerformance')}
     ${extract('__clearCanvasInfoOverview')}
+    ${extract('__finishCanvasInteractionBeforeInfoOverview')}
+    ${extract('getResizeHandleStyle')}
     ${extract('__attachCanvasInfoResize')}
     ${extract('__handlePermanentSectionControlsClick')}
     ${extract('openCanvasInfoOverview')}
@@ -68,6 +72,524 @@ test('information view uses the Mermaid microcanvas and restores the original in
   } finally { r.close(); }
 });
 
+test('the floating toolbar stays fixed while the information view pans', () => {
+  const r = fixture();
+  try {
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+    const toolbar = overlay.querySelector('.canvas-mermaid-lightbox-header');
+    const sheet = overlay.querySelector('.canvas-info-lightbox-sheet');
+    assert.ok(toolbar.querySelector('.btn-close'));
+    const beforeX = toolbar.style.left, beforeY = toolbar.style.top;
+    sheet.dispatchEvent(new r.window.MouseEvent('pointerdown', { button: 0, clientX: 100, clientY: 100, bubbles: true, cancelable: true }));
+    r.window.dispatchEvent(new r.window.MouseEvent('pointermove', { clientX: 150, clientY: 150, bubbles: true, cancelable: true }));
+    r.window.dispatchEvent(new r.window.MouseEvent('pointerup', { clientX: 150, clientY: 150, bubbles: true }));
+    assert.equal(toolbar.style.left, beforeX);
+    assert.equal(toolbar.style.top, beforeY);
+    overlay.__closeLightbox();
+  } finally { r.close(); }
+});
+
+test('wheel scrolling favors scrollable card content and yields to the lightbox at its edge', () => {
+  for (const [cardClass, bodyClass, state] of [
+    ['temp-canvas-node', 'temp-node-body', ''],
+    ['permanent-bookmark-section', 'permanent-section-body', ''],
+    ['md-canvas-node', 'md-canvas-text', ''],
+    ['md-canvas-node selected', 'md-canvas-text', 'selected'],
+    ['md-canvas-node editing', 'md-canvas-editor', 'editing']
+  ]) {
+    const r = fixture();
+    try {
+      const card = r.document.getElementById('one');
+      card.className = cardClass;
+      card.innerHTML = `<div class="${bodyClass}" style="overflow-x:auto;overflow-y:auto"><span>Content</span></div>`;
+      const body = card.querySelector(`.${bodyClass}`);
+      Object.defineProperties(body, {
+        clientHeight: { get: () => 100 }, scrollHeight: { get: () => 400 },
+        clientWidth: { get: () => 300 }, scrollWidth: { get: () => 600 }
+      });
+      body.scrollTop = 100;
+      r.run('openCanvasInfoOverview(document.getElementById("one"))');
+      const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+      const original = overlay.__getTranslate();
+      const wheel = new r.window.WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true });
+      body.firstElementChild.dispatchEvent(wheel);
+      assert.equal(wheel.defaultPrevented, false, `${cardClass} ${state}`);
+      assert.equal(overlay.__getTranslate().y, original.y, `${cardClass} should not pan`);
+      body.scrollLeft = 100;
+      const horizontal = new r.window.WheelEvent('wheel', { deltaX: 30, bubbles: true, cancelable: true });
+      body.firstElementChild.dispatchEvent(horizontal);
+      assert.equal(horizontal.defaultPrevented, false, `${cardClass} horizontal`);
+      assert.equal(overlay.__getTranslate().x, original.x, `${cardClass} should not pan horizontally`);
+      body.scrollTop = 300;
+      const edgeWheel = new r.window.WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true });
+      body.firstElementChild.dispatchEvent(edgeWheel);
+      assert.equal(edgeWheel.defaultPrevented, true, `${cardClass} edge`);
+      assert.notEqual(overlay.__getTranslate().y, original.y, `${cardClass} should pan at edge`);
+      overlay.__closeLightbox();
+    } finally { r.close(); }
+  }
+});
+
+test('pinch and configured zoom keys still zoom while the pointer is over scrollable content', () => {
+  const r = fixture();
+  try {
+    const card = r.document.getElementById('one');
+    const body = card.querySelector('.temp-node-body');
+    body.style.overflowY = 'auto';
+    Object.defineProperties(body, { clientHeight: { get: () => 100 }, scrollHeight: { get: () => 400 } });
+    body.scrollTop = 100;
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+    const zoom = new r.window.WheelEvent('wheel', { deltaY: -50, ctrlKey: true, bubbles: true, cancelable: true });
+    body.dispatchEvent(zoom);
+    assert.equal(zoom.defaultPrevented, true);
+    assert.equal(body.scrollTop, 100);
+    overlay.__closeLightbox();
+  } finally { r.close(); }
+  const shifted = fixture();
+  try {
+    const card = shifted.document.getElementById('one');
+    const body = card.querySelector('.temp-node-body');
+    body.style.overflowY = 'auto';
+    Object.defineProperties(body, { clientHeight: { get: () => 100 }, scrollHeight: { get: () => 400 } });
+    body.scrollTop = 100;
+    shifted.run("canvasShortcuts.ctrlKey = 'Shift'; openCanvasInfoOverview(document.getElementById('one'))");
+    const overlay = shifted.document.querySelector('.canvas-info-lightbox-overlay.active');
+    const zoom = new shifted.window.WheelEvent('wheel', { deltaY: -40, shiftKey: true, bubbles: true, cancelable: true });
+    body.dispatchEvent(zoom);
+    assert.equal(zoom.defaultPrevented, true);
+    assert.equal(body.scrollTop, 100);
+    overlay.__closeLightbox();
+  } finally { shifted.close(); }
+});
+
+test('scrollbar navigation keys reach the focused control inside the lightbox', () => {
+  const r = fixture();
+  try {
+    const card = r.document.getElementById('one');
+    const bar = r.document.createElement('div');
+    bar.className = 'canvas-info-top-scroll';
+    bar.tabIndex = 0;
+    card.appendChild(bar);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const seen = [];
+    bar.addEventListener('keydown', event => seen.push(event.key));
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']) {
+      bar.dispatchEvent(new r.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+    assert.deepEqual(seen, ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
+    r.document.querySelector('.canvas-info-lightbox-overlay.active').__closeLightbox();
+  } finally { r.close(); }
+});
+
+test('entering information view finishes an existing canvas gesture and clears its modifier state', () => {
+  const r = fixture();
+  try {
+    const workspace = r.document.createElement('div');
+    workspace.id = 'canvasWorkspace';
+    workspace.className = 'space-pressed ctrl-pressed panning';
+    r.document.body.append(workspace);
+    r.run(`let finished = 0, stops = 0;
+      CanvasState.dragState = { isDragging: true, draggedElement: document.getElementById('one'), dragSource: 'temp-node', wheelScrollEnabled: true };
+      CanvasState.isPanning = true;
+      CanvasState.isCtrlPressed = true;
+      CanvasState.isSpacePressed = true;
+      function finalizeTempNodeDrag() { finished++; }
+      function stopEdgeAutoScroll() {}
+      function onScrollStop() { stops++; }
+      function savePanOffsetThrottled() {}
+      function setSectionCtrlModeActive() {}`);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    assert.equal(r.run('finished'), 1);
+    assert.equal(r.run('CanvasState.dragState.isDragging'), false);
+    assert.equal(r.run('CanvasState.dragState.draggedElement'), null);
+    assert.equal(r.run('CanvasState.isPanning || CanvasState.isCtrlPressed || CanvasState.isSpacePressed'), false);
+    assert.equal(workspace.className, '');
+    r.run('__clearCanvasInfoOverview()');
+    assert.equal(r.run('CanvasState.dragState.isDragging'), false);
+  } finally { r.close(); }
+});
+
+test('temporary card header and canvas Ctrl drag and resize never start from an information view', () => {
+  const r = fixture();
+  try {
+    const card = r.document.getElementById('one');
+    card.innerHTML = '<div class="temp-node-header">Title</div>';
+    const section = { id: 'one', x: 20, y: 30 };
+    r.window.testSection = section;
+    r.run(`CanvasState.dragState = { isDragging: false };
+      CanvasState.sectionCtrlMode = { active: false, resize: { active: false } };
+      function __captureCardGroupOwnerIdsForDrag() {}
+      ${extract('makeNodeDraggable')}
+      ${extract('startSectionDrag')}
+      ${extract('startSectionResize')}
+      makeNodeDraggable(document.getElementById('one'), testSection);`);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    for (const options of [{ button: 0 }, { button: 0, ctrlKey: true }, { button: 2, ctrlKey: true }, { button: 0, altKey: true }]) {
+      card.querySelector('.temp-node-header').dispatchEvent(new r.window.MouseEvent('mousedown', { ...options, bubbles: true, cancelable: true }));
+      assert.equal(r.run('CanvasState.dragState.isDragging'), false);
+      assert.equal(r.run('CanvasState.sectionCtrlMode.resize.active'), false);
+    }
+    assert.equal(r.run('startSectionDrag(document.getElementById("one"), { button: 0 }, { requireCtrl: false })'), false);
+    assert.equal(r.run('startSectionResize(document.getElementById("one"), { button: 2, ctrlKey: true })'), false);
+    r.run('__clearCanvasInfoOverview()');
+    card.querySelector('.temp-node-header').dispatchEvent(new r.window.MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+    assert.equal(r.run('CanvasState.dragState.isDragging'), true, 'ordinary canvas drag still works after closing');
+  } finally { r.close(); }
+});
+
+test('closing the information view releases a sheet pointer capture even before mouseup', () => {
+  const r = fixture();
+  try {
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const overlay = r.document.querySelector('.canvas-info-lightbox-overlay');
+    const viewport = overlay.querySelector('.canvas-mermaid-lightbox-viewport');
+    let captured = null;
+    viewport.setPointerCapture = id => { captured = id; };
+    viewport.hasPointerCapture = id => captured === id;
+    viewport.releasePointerCapture = id => { if (captured === id) captured = null; };
+    const down = new r.window.MouseEvent('pointerdown', { button: 2, bubbles: true, cancelable: true });
+    Object.defineProperty(down, 'pointerId', { value: 42 });
+    overlay.querySelector('.canvas-info-lightbox-sheet').dispatchEvent(down);
+    assert.equal(captured, 42);
+    overlay.__closeLightbox();
+    assert.equal(captured, null);
+  } finally { r.close(); }
+});
+
+test('canvas modifier mode cannot activate while information view is open and works again after close', () => {
+  const r = fixture();
+  try {
+    r.run(`CanvasState.sectionCtrlMode = { active: false, resize: { active: false } };
+      function __isCanvasNodeMaximizedActive() { return false; }
+      function refreshSectionCtrlOverlays() {}
+      function endCtrlResize() {}
+      ${extract('setSectionCtrlModeActive')}`);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    r.run('setSectionCtrlModeActive(true)');
+    assert.equal(r.run('CanvasState.sectionCtrlMode.active'), false);
+    r.run('__clearCanvasInfoOverview()');
+    r.run('setSectionCtrlModeActive(true)');
+    assert.equal(r.run('CanvasState.sectionCtrlMode.active'), true);
+  } finally { r.close(); }
+});
+
+test('blank card can edit inside information view without starting canvas selection or drag', () => {
+  const r = fixture();
+  try {
+    r.run(`function isSectionCtrlModeEvent(e) { return !!(e && (e.ctrlKey || e.altKey || e.metaKey)); }`);
+    const { element: card, node } = r.window.createBlankFixture();
+    const editor = card.querySelector('.md-canvas-editor');
+    r.run(`CanvasState.dragState = { isDragging: false };`);
+    r.window.testBlank = card;
+    r.run('openCanvasInfoOverview(testBlank)');
+    editor.dispatchEvent(new r.window.MouseEvent('mousedown', { button: 0, ctrlKey: true, bubbles: true, cancelable: true }));
+    assert.equal(!!node.isEditing, false);
+    assert.equal(r.run('CanvasState.dragState.isDragging'), false);
+    editor.dispatchEvent(new r.window.MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+    assert.equal(node.isEditing, true);
+    assert.equal(r.run('CanvasState.dragState.isDragging'), false);
+    r.window.__cleanupCanvasNodeTiptapInstances(card);
+    r.run('__clearCanvasInfoOverview()');
+  } finally { r.close(); }
+});
+
+test('low-detail and unloaded temporary cards wake before the information view is mounted', () => {
+  const r = fixture();
+  try {
+    const card = r.document.getElementById('one');
+    card.classList.add('low-detail-active', 'temp-tree-unloaded');
+    r.run(`
+      CanvasState.lowDetailActive = true;
+      CanvasState.tempSections = [{ id: 'one', items: [{ id: 'bookmark' }], dormant: true }];
+      function getTempSection(id) { return CanvasState.tempSections.find(s => s.id === id); }
+      function cancelDormancyTimer() {}
+      function __setCanvasViewportLazyShellClass() {}
+      function __ensureTempSectionTreeLoadedInPlace() { return false; }
+      function renderTempNode(section, options) {
+        const el = document.getElementById(section.id);
+        if (!el.classList.contains('canvas-info-lightbox-card')) el.classList.add('low-detail-active');
+        el.innerHTML = '<div class="temp-bookmark-tree"><div class="tree-item" data-node-id="bookmark">Loaded</div></div>';
+      }
+      ${extract('__wakeCanvasNodeFromLazyState')}
+    `);
+    assert.equal(r.run('openCanvasInfoOverview(document.getElementById("one"))'), true);
+    assert.ok(card.querySelector('[data-node-id="bookmark"]'));
+    assert.equal(card.classList.contains('low-detail-active'), false);
+    assert.ok(card.closest('.canvas-info-lightbox-overlay.active'));
+  } finally { r.close(); }
+});
+
+test('unloaded permanent trees are restored when opened from a low-detail card', () => {
+  const r = fixture();
+  try {
+    const card = r.document.createElement('section');
+    card.id = 'permanentSection';
+    card.className = 'permanent-bookmark-section low-detail-active';
+    card.innerHTML = '<div class="permanent-section-body"><div class="bookmark-tree" data-content-unloaded="false"></div></div>';
+    r.parent.appendChild(card);
+    r.run(`CanvasState.lowDetailActive = true;
+      CanvasState.unloadedPermanentSectionTrees = new Set(['permanent-section']);
+      function __setCanvasViewportLazyShellClass() {}
+      function __getPermanentSectionTreeUnloadKey() { return 'permanent-section'; }
+      ${extract('__ensurePermanentSectionTreeLoadedInPlace')}
+      ${extract('__wakeCanvasNodeFromLazyState')}`);
+    r.window.__renderPermanentTreeIntoTree = tree => {
+      tree.innerHTML = '<div class="tree-item" data-node-id="bookmark">Loaded</div>';
+      return true;
+    };
+    assert.equal(r.run('openCanvasInfoOverview(document.getElementById("permanentSection"))'), true);
+    assert.ok(card.querySelector('[data-node-id="bookmark"]'));
+    assert.equal(card.classList.contains('low-detail-active'), false);
+    assert.equal(card.classList.contains('permanent-tree-unloaded'), false);
+    assert.equal(card.querySelector('.bookmark-tree').style.display, '');
+  } finally { r.close(); }
+});
+
+test('a delayed permanent tree remains pending and finishes when the shared render arrives', () => {
+  const r = fixture();
+  try {
+    const card = r.document.createElement('section');
+    card.id = 'permanentSection';
+    card.className = 'permanent-bookmark-section permanent-tree-unloaded low-detail-active';
+    card.innerHTML = '<div class="permanent-section-body"><div class="bookmark-tree" data-content-unloaded="true" style="display:none"></div></div>';
+    r.parent.appendChild(card);
+    r.run(`CanvasState.lowDetailActive = true;
+      CanvasState.unloadedPermanentSectionTrees = new Set(['permanent-section']);
+      function __setCanvasViewportLazyShellClass() {}
+      function __getPermanentSectionTreeUnloadKey() { return 'permanent-section'; }
+      ${extract('__ensurePermanentSectionTreeLoadedInPlace')}
+      ${extract('__wakeCanvasNodeFromLazyState')}`);
+    let requested = 0;
+    r.window.__renderPermanentTreeIntoTree = () => false;
+    r.window.renderTreeView = () => { requested++; };
+    assert.equal(r.run('openCanvasInfoOverview(document.getElementById("permanentSection"))'), true);
+    const tree = card.querySelector('.bookmark-tree');
+    assert.equal(tree.dataset.contentUnloaded, 'true');
+    assert.equal(requested, 1);
+    tree.innerHTML = '<div class="tree-item" data-node-id="bookmark">Loaded</div>';
+    tree.dispatchEvent(new r.window.CustomEvent('canvas-permanent-tree-rendered', { bubbles: true }));
+    assert.equal(tree.dataset.contentUnloaded, 'false');
+    assert.equal(card.classList.contains('permanent-tree-unloaded'), false);
+    assert.equal(r.run('CanvasState.unloadedPermanentSectionTrees.size'), 0);
+    assert.ok(tree.querySelector('[data-node-id="bookmark"]'));
+  } finally { r.close(); }
+});
+
+test('low-detail shell synchronization skips the open card but updates other cards', () => {
+  const r = fixture();
+  try {
+    const workspace = r.document.createElement('div');
+    workspace.id = 'canvasWorkspace';
+    r.document.body.appendChild(workspace);
+    const other = r.document.createElement('section');
+    other.id = 'other';
+    other.className = 'temp-canvas-node';
+    r.parent.appendChild(other);
+    r.run(`CanvasState.lowDetailActive = true;
+      CanvasState.tempSections = [{ id: 'one', x: 0, y: 0 }, { id: 'other', x: 0, y: 0 }];
+      function getTempSectionBaseSize() { return { width: 100, height: 100 }; }
+      function __getCanvasViewportBounds() { return {}; }
+      function __isCanvasRectOutsideBounds() { return false; }
+      function __updateNodeOffScreenState() {}
+      function __shouldKeepLazyCardDomLoaded() { return true; }
+      function __setCanvasViewportLazyShellClass() {}
+      function __ensureTempSectionLowDetailOverlay() {}
+      function __updateNonTempNodesViewportVisibility() {}
+      ${extract('__syncCanvasLowDetailVisibleShells')}`);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    r.run('__syncCanvasLowDetailVisibleShells()');
+    assert.equal(r.document.getElementById('one').classList.contains('low-detail-active'), false);
+    assert.equal(other.classList.contains('low-detail-active'), true);
+  } finally { r.close(); }
+});
+
+test('a lazy-load job queued before opening cannot rebuild the card in the information view', () => {
+  const r = fixture();
+  try {
+    r.run(`let __canvasLazyLoadQueue = { generation: 0, frameId: null, queue: [] };
+      let __canvasLazyLastStepTs = 0, __canvasFrameIntervalFloor = 0, __canvasLazyThroughputScale = 1;
+      let __canvasCardCostEwmaMs = 0;
+      let rebuilds = 0;
+      function __getCanvasViewportBounds() { return {}; }
+      function __canvasFrameBudgetBegin() { return 100; }
+      function __canvasDynamicCardCap() { return 4; }
+      function __isCanvasRectOutsideBounds() { return false; }
+      function __canvasNoteCardCost() {}
+      function __canvasFrameBudgetExceeded() { return false; }
+      function renderTempNode() { rebuilds++; }
+      let queuedFrame;
+      requestAnimationFrame = fn => { queuedFrame = fn; return 1; };
+      ${extract('__startCanvasLazyLoadProcessing')}`);
+    r.run(`__canvasLazyLoadQueue.queue.push({ type: 'temp', id: 'one', x: 0, y: 0, w: 100, h: 100, data: {} });
+      __startCanvasLazyLoadProcessing(document.body, {}, '', false, 0, 0);
+      let lazyFrame = queuedFrame;`);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    r.run('lazyFrame(0)');
+    assert.equal(r.run('rebuilds'), 0);
+    assert.ok(r.document.querySelector('.canvas-info-lightbox-card button'));
+  } finally { r.close(); }
+});
+
+test('viewport synchronization leaves open permanent, copy and blank cards visible', () => {
+  const r = fixture();
+  try {
+    const workspace = r.document.createElement('div');
+    workspace.id = 'canvasWorkspace';
+    r.document.body.appendChild(workspace);
+    const permanent = r.document.createElement('section');
+    permanent.id = 'permanentSection';
+    permanent.className = 'permanent-bookmark-section';
+    r.parent.appendChild(permanent);
+    const copy = r.document.createElement('section');
+    copy.id = 'permanent-section-copy-1';
+    copy.className = 'permanent-bookmark-section permanent-section-copy';
+    r.parent.appendChild(copy);
+    r.run(`const CANVAS_LOW_DETAIL_RIPPLE_CLASS = 'ripple';
+      CanvasState.lowDetailActive = true;
+      CanvasState.mdNodes = [{ id: 'two', x: 0, y: 0 }];
+      CanvasState.permanentLayout = { copiesById: { '1': { left: 0, top: 0, width: 100, height: 100 } } };
+      function __getCanvasViewportBounds() { return {}; }
+      function __getCanvasViewportLazyMarginPx() { return 0; }
+      function __isViewportLowDetailEffective() { return false; }
+      function __isMdNodeInViewportBounds() { return true; }
+      function __isCanvasRectOutsideBounds() { return false; }
+      function __isCardOutsideViewportBounds() { return false; }
+      function __updateNodeOffScreenState() {}
+      function __shouldKeepLazyCardDomLoaded() { return true; }
+      function __setCanvasViewportLazyShellClass() {}
+      function __ensurePermanentSectionLowDetailOverlay() {}
+      function __ensureMdNodeLowDetailOverlay() {}
+      function __readPermanentSectionCopies() { return [{ id: '1' }]; }
+      ${extract('__updateNonTempNodesViewportVisibility')}`);
+    r.run('openCanvasInfoOverview(document.getElementById("permanentSection"))');
+    r.run('__updateNonTempNodesViewportVisibility()');
+    assert.equal(permanent.classList.contains('low-detail-active'), false);
+    assert.equal(r.document.getElementById('two').classList.contains('low-detail-active'), true);
+    r.run('__clearCanvasInfoOverview()');
+    r.run('openCanvasInfoOverview(document.getElementById("two"))');
+    r.run('__updateNonTempNodesViewportVisibility()');
+    assert.equal(r.document.getElementById('two').classList.contains('low-detail-active'), false);
+    assert.equal(permanent.classList.contains('low-detail-active'), true);
+    r.run('__clearCanvasInfoOverview()');
+    r.run('openCanvasInfoOverview(document.getElementById("permanent-section-copy-1"))');
+    r.run('__updateNonTempNodesViewportVisibility()');
+    assert.equal(copy.classList.contains('low-detail-active'), false);
+    assert.equal(permanent.classList.contains('low-detail-active'), true);
+  } finally { r.close(); }
+});
+
+test('remote temporary-tree updates remain visible in the information view during low detail', () => {
+  const r = fixture();
+  try {
+    const card = r.document.getElementById('one');
+    card.innerHTML = '<div class="temp-bookmark-tree bookmark-tree"><div class="tree-item" data-node-id="old"></div></div>';
+    r.run(`CanvasState.lowDetailActive = true;
+      CanvasState.unloadedTempSectionTrees = new Set();
+      function scanExpandedFolderCounts() { return {}; }
+      function __buildTempSectionTreeFragment() {
+        const fragment = document.createDocumentFragment();
+        const row = document.createElement('div');
+        row.className = 'tree-item';
+        row.dataset.nodeId = 'updated';
+        fragment.append(row);
+        return fragment;
+      }
+      function setupTempSectionTreeInteractions() {}
+      ${extract('refreshTempSectionTreeInPlace')}`);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    r.run('refreshTempSectionTreeInPlace({ id: "one", dormant: true }, { forceBuildTree: false })');
+    const tree = card.querySelector('.temp-bookmark-tree');
+    assert.ok(tree.querySelector('[data-node-id="updated"]'));
+    assert.notEqual(tree.style.display, 'none');
+    assert.equal(card.classList.contains('temp-tree-unloaded'), false);
+  } finally { r.close(); }
+});
+
+test('low-detail canvas event routing leaves the information view alone', () => {
+  const r = fixture();
+  try {
+    r.run(`const CANVAS_LOW_DETAIL_SURFACE_SELECTOR = '.permanent-bookmark-section, .temp-canvas-node';
+      function __forceOffCanvasZoomPerformanceForPointer() {}
+      function __isCanvasLowDetailModeActive() { return true; }
+      ${extract('__getEventTargetElement')}
+      ${extract('__isLowDetailSurfaceActive')}
+      ${extract('__resolveLowDetailSurfaceHostFromEvent')}`);
+    const outside = r.document.getElementById('two');
+    r.document.elementsFromPoint = () => [outside];
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const button = r.document.querySelector('#one button');
+    r.window.testInfoTarget = button;
+    assert.equal(r.run('__resolveLowDetailSurfaceHostFromEvent({ target: testInfoTarget, clientX: 20, clientY: 20 })'), null);
+  } finally { r.close(); }
+});
+
+test('permanent copy receives incremental bookmark updates while in the information view', () => {
+  const r = fixture();
+  try {
+    const get = name => {
+      const start = historySource.indexOf(`function ${name}(`);
+      const end = historySource.indexOf('\n}', start);
+      assert.ok(start >= 0 && end >= 0);
+      return historySource.slice(start, end + 2);
+    };
+    r.run(`let currentView = 'canvas';
+      function escapePermanentDomPatchId(id) { return String(id); }
+      function refreshPermanentLoadMoreState() {}
+      ${['collectPermanentTreeDomPatchTargets', 'findPermanentTreeItemByChromeId', 'findPermanentTreeNodeByChromeId', 'applyPermanentRemoveDomPatch'].map(get).join('\n')}`);
+    const main = r.document.createElement('section');
+    main.className = 'permanent-bookmark-section';
+    main.innerHTML = '<div id="bookmarkTree" class="bookmark-tree"><div class="tree-node"><div class="tree-item" data-node-id="bookmark"></div></div></div>';
+    const copy = r.document.createElement('section');
+    copy.id = 'copy';
+    copy.className = 'permanent-bookmark-section permanent-section-copy';
+    copy.dataset.permanentSectionCopyId = 'copy';
+    copy.innerHTML = '<div class="bookmark-tree"><div class="tree-node"><div class="tree-item" data-node-id="bookmark"></div></div></div>';
+    r.parent.append(main, copy);
+    r.run('openCanvasInfoOverview(document.getElementById("copy"))');
+    assert.equal(r.run('collectPermanentTreeDomPatchTargets().length'), 2);
+    r.run('applyPermanentRemoveDomPatch("bookmark", {})');
+    assert.equal(main.querySelector('[data-node-id="bookmark"]'), null);
+    assert.equal(copy.querySelector('[data-node-id="bookmark"]'), null);
+  } finally { r.close(); }
+});
+
+test('layout synchronization reuses the displayed permanent copy and closes it when removed', () => {
+  const r = fixture();
+  try {
+    r.run(`
+      let recreatedCopies = 0;
+      function __extractPermanentLayoutFromCanvasNodes(nodes) { return { main: null, copiesById: nodes }; }
+      function __readPermanentSectionCopies() { return []; }
+      function __writePermanentSectionCopies() {}
+      function __normalizePositiveInt(n) { return n || 0; }
+      function __normalizePermanentViewShellProtocol(value) { return value; }
+      function __collectPermanentViewDescriptionMarkdown() { return ''; }
+      function __collectPermanentViewScrollState() { return {}; }
+      function __collectPermanentViewFoldState() { return {}; }
+      function __getPermanentSectionCopyId(el) { return el.dataset.permanentSectionCopyId; }
+      function __applyPermanentViewShellToSectionElement(el, shell) { el.dataset.synced = shell.copyId; }
+      function __createPermanentSectionCopyFromStorage() { recreatedCopies++; }
+      ${extract('__getCanvasPermanentCopyElements')}
+      ${extract('__applyPermanentLayoutFromCanvasNodes')}
+    `);
+    const copy = r.document.createElement('section');
+    copy.id = 'copy';
+    copy.className = 'permanent-bookmark-section permanent-section-copy';
+    copy.dataset.permanentSectionCopyId = 'copy';
+    r.parent.append(copy);
+    r.run('openCanvasInfoOverview(document.getElementById("copy"))');
+    r.run('__applyPermanentLayoutFromCanvasNodes({ copy: {} }, { removeMissingCopies: true })');
+    assert.equal(r.run('recreatedCopies'), 0);
+    assert.equal(copy.dataset.synced, 'copy');
+    assert.ok(copy.closest('.canvas-info-lightbox-overlay.active'));
+    r.run('__applyPermanentLayoutFromCanvasNodes({}, { removeMissingCopies: true })');
+    assert.equal(r.document.querySelector('.canvas-info-lightbox-overlay.active'), null);
+    assert.equal(r.document.getElementById('copy'), null);
+  } finally { r.close(); }
+});
+
 test('information view resize changes only the sheet, respects zoom, and resets when reopened', () => {
   const r = fixture();
   try {
@@ -77,28 +599,87 @@ test('information view resize changes only the sheet, respects zoom, and resets 
     r.run('openCanvasInfoOverview(document.getElementById("one"))');
     const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
     const sheet = overlay.querySelector('.canvas-info-lightbox-sheet');
-    const widthHandle = sheet.querySelector('.canvas-info-resize-width');
-    const corner = sheet.querySelector('.canvas-info-resize-both');
+    const widthHandle = sheet.querySelector('.canvas-info-resize-e');
+    const corner = sheet.querySelector('.canvas-info-resize-se');
     Object.defineProperty(card, 'offsetWidth', { get: () => parseFloat(sheet.style.width) || 880 });
-    Object.defineProperty(card, 'offsetHeight', { get: () => parseFloat(sheet.style.getPropertyValue('--canvas-info-min-height')) || 200 });
+    Object.defineProperty(card, 'offsetHeight', { get: () => parseFloat(sheet.style.getPropertyValue('--canvas-info-height')) || 200 });
     overlay.__getScale = () => 2;
     widthHandle.dispatchEvent(new r.window.MouseEvent('pointerdown', { button: 0, clientX: 100, bubbles: true, cancelable: true }));
     r.window.dispatchEvent(new r.window.MouseEvent('pointermove', { clientX: 300, bubbles: true, cancelable: true }));
     r.window.dispatchEvent(new r.window.MouseEvent('pointerup', { clientX: 300, bubbles: true }));
     assert.equal(sheet.style.width, '980px');
     corner.dispatchEvent(new r.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
-    assert.equal(sheet.style.getPropertyValue('--canvas-info-min-height'), '220px');
+    assert.equal(sheet.style.getPropertyValue('--canvas-info-height'), '220px');
     corner.click();
     assert.equal(sheet.style.width, '1080px');
-    assert.equal(sheet.style.getPropertyValue('--canvas-info-min-height'), '320px');
+    assert.equal(sheet.style.getPropertyValue('--canvas-info-height'), '320px');
     overlay.__closeLightbox();
     assert.equal(card.style.width, '350px');
     assert.equal(card.style.height, '250px');
     r.run('openCanvasInfoOverview(document.getElementById("one"))');
     const newSheet = r.document.querySelector('.canvas-info-lightbox-sheet');
     assert.notEqual(newSheet.style.width, '1080px');
-    assert.equal(newSheet.style.getPropertyValue('--canvas-info-min-height'), '');
+    assert.equal(newSheet.style.getPropertyValue('--canvas-info-height'), '');
   } finally { r.close(); }
+});
+
+test('the overview exit button restores the card and removes the edge and corner controls', () => {
+  const r = fixture();
+  try {
+    const card = r.document.getElementById('one');
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const sheet = r.document.querySelector('.canvas-info-lightbox-sheet');
+    assert.equal(sheet.querySelectorAll('.canvas-info-resize-handle').length, 8);
+    const close = r.document.querySelector('.canvas-info-lightbox-overlay [data-action="close"]');
+    assert.equal(close.getAttribute('aria-label'), '退出大图');
+    assert.equal(close.textContent.trim(), '');
+    assert.ok(close.closest('.canvas-mermaid-lightbox-header'));
+    assert.equal(close.querySelector('svg').getAttribute('aria-hidden'), 'true');
+    close.click();
+    assert.equal(card.parentElement, r.parent);
+    assert.equal(card.querySelectorAll('.canvas-info-resize-handle').length, 0);
+    assert.equal(r.document.querySelector('.canvas-info-lightbox-overlay.active'), null);
+  } finally { r.close(); }
+});
+
+test('all eight directions resize the overview at its zoom while keeping the opposite edge fixed', () => {
+  for (const cardClass of ['temp-canvas-node', 'permanent-bookmark-section', 'md-canvas-node']) {
+    const r = fixture();
+    try {
+      const card = r.document.getElementById('one');
+      card.className = cardClass;
+      card.style.cssText = 'width:350px;height:250px;left:80px;top:90px';
+      r.run('openCanvasInfoOverview(document.getElementById("one"))');
+      const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+      const sheet = overlay.querySelector('.canvas-info-lightbox-sheet');
+      Object.defineProperty(card, 'offsetWidth', { get: () => parseFloat(sheet.style.width) || 880 });
+      Object.defineProperty(card, 'offsetHeight', { get: () => parseFloat(sheet.style.getPropertyValue('--canvas-info-height')) || 200 });
+      overlay.__getScale = () => 2;
+      for (const direction of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
+        sheet.style.width = '880px';
+        sheet.style.setProperty('--canvas-info-height', '200px');
+        overlay.__setInfoTranslate(50, 70);
+        const handle = card.querySelector(`.canvas-info-resize-${direction}`);
+        assert.ok(handle, `${cardClass} ${direction}`);
+        handle.dispatchEvent(new r.window.MouseEvent('pointerdown', { button: 0, clientX: 100, clientY: 100, bubbles: true, cancelable: true }));
+        const start = overlay.__getTranslate();
+        r.window.dispatchEvent(new r.window.MouseEvent('pointermove', { clientX: 140, clientY: 130, bubbles: true, cancelable: true }));
+        r.window.dispatchEvent(new r.window.MouseEvent('pointerup', { clientX: 140, clientY: 130, bubbles: true }));
+        const width = direction.includes('w') ? 860 : direction.includes('e') ? 900 : 880;
+        const height = direction.includes('n') ? 185 : direction.includes('s') ? 215 : 200;
+        assert.equal(sheet.style.width, `${width}px`, `${cardClass} ${direction} width`);
+        assert.equal(sheet.style.getPropertyValue('--canvas-info-height'), `${height}px`, `${cardClass} ${direction} height`);
+        assert.equal(overlay.__getTranslate().x, start.x + (direction.includes('w') ? 40 : 0), `${direction} anchor x`);
+        assert.equal(overlay.__getTranslate().y, start.y + (direction.includes('n') ? 30 : 0), `${direction} anchor y`);
+      }
+      overlay.__closeLightbox();
+      assert.equal(card.style.width, '350px');
+      assert.equal(card.style.height, '250px');
+      assert.equal(card.style.left, '80px');
+      assert.equal(card.style.top, '90px');
+      assert.equal(card.querySelector('.canvas-info-resize-handle'), null);
+    } finally { r.close(); }
+  }
 });
 
 test('deleting the displayed temp or blank card closes the view without affecting other deletions', () => {
@@ -200,12 +781,37 @@ test('nested Mermaid preview closes without closing the information view', () =>
     r.window.__openCanvasMermaidLightbox(wrapper);
     const diagram = r.document.querySelector('.canvas-mermaid-lightbox-overlay.active:not(.canvas-info-lightbox-overlay)');
     assert.ok(diagram);
-    r.window.dispatchEvent(new r.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    diagram.querySelector('[data-action="close"]').click();
     assert.ok(!diagram.classList.contains('active'));
     assert.ok(info.classList.contains('active'));
     assert.ok(info.contains(r.document.getElementById('one')));
     info.__closeLightbox();
     assert.equal(r.document.getElementById('one').parentElement, r.parent);
+  } finally { r.close(); }
+});
+
+test('diagram and table views use the same icon-only close button and can reopen', () => {
+  const r = fixture();
+  try {
+    for (const type of ['diagram', 'table']) {
+      const wrapper = r.document.createElement('div');
+      if (type === 'table') {
+        wrapper.setAttribute('data-canvas-md-table', '');
+        wrapper.innerHTML = '<table><tbody><tr><td>Test</td></tr></tbody></table>';
+      } else wrapper.innerHTML = '<svg viewBox="0 0 100 100"></svg>';
+      r.document.body.appendChild(wrapper);
+      for (let i = 0; i < 2; i++) {
+        r.window.__openCanvasMermaidLightbox(wrapper);
+        const overlay = r.document.querySelector('.canvas-mermaid-lightbox-overlay.active:not(.canvas-info-lightbox-overlay)');
+        const close = overlay.querySelector('[data-action="close"]');
+        assert.ok(close.classList.contains('btn-close'));
+        assert.equal(close.textContent.trim(), '');
+        assert.equal(close.getAttribute('aria-label'), '关闭');
+        assert.ok(close.closest('.canvas-mermaid-lightbox-header'));
+        close.click();
+        assert.ok(!overlay.classList.contains('active'));
+      }
+    }
   } finally { r.close(); }
 });
 

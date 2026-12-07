@@ -1453,6 +1453,12 @@ function __renderPermanentTreeIntoTree(tree, options = {}) {
         }
     } catch (_) { }
 
+    // A card can be opened while the shared bookmark source is still loading.
+    // Let its information view finish the deferred in-place restore.
+    if (tree.dataset.contentUnloaded === 'true' && tree.closest('.canvas-info-lightbox-card')) {
+        tree.dispatchEvent(new CustomEvent('canvas-permanent-tree-rendered', { bubbles: true }));
+    }
+
     return true;
 }
 window.__renderPermanentTreeIntoTree = __renderPermanentTreeIntoTree;
@@ -1482,6 +1488,10 @@ function __collectPermanentTreeSharedRenderTargets(options = {}) {
             if (!includePrimary && tree === primaryTree) return;
             pushTree(tree);
         });
+        const overview = window.__canvasInfoOverviewOverlay;
+        const infoTree = overview && overview.classList.contains('active')
+            ? overview.querySelector('.canvas-info-lightbox-card.permanent-bookmark-section .bookmark-tree') : null;
+        if (includePrimary || infoTree !== primaryTree) pushTree(infoTree);
     } catch (_) { }
 
     return trees;
@@ -1498,14 +1508,16 @@ function __renderPermanentTreeSharedViews(options = {}) {
         const state = window.CanvasModule && window.CanvasModule.CanvasState ? window.CanvasModule.CanvasState : null;
         const reason = String(options && options.reason ? options.reason : '').trim();
         const allowLowDetailRestore = reason === 'low-detail-exit';
-        if (state && state.lowDetailActive && !allowLowDetailRestore) {
-            return false;
-        }
+        if (state && state.lowDetailActive && !allowLowDetailRestore && !window.__canvasInfoOverviewOverlay) return false;
     } catch (_) { }
 
     if (!__hasPermanentTreeSharedContentSource()) return false;
 
-    const targets = __collectPermanentTreeSharedRenderTargets(options);
+    let targets = __collectPermanentTreeSharedRenderTargets(options);
+    const state = window.CanvasModule && window.CanvasModule.CanvasState;
+    if (state && state.lowDetailActive && String(options.reason || '').trim() !== 'low-detail-exit') {
+        targets = targets.filter(tree => tree.closest('.canvas-info-lightbox-card'));
+    }
     if (!targets.length) return false;
 
     let rendered = false;
@@ -12519,6 +12531,10 @@ function collectPermanentTreeDomPatchTargets() {
         const canvasContent = document.getElementById('canvasContent');
         const scope = canvasContent || document;
         scope.querySelectorAll('.permanent-bookmark-section .bookmark-tree').forEach(pushTree);
+        const overview = window.__canvasInfoOverviewOverlay;
+        if (overview && overview.classList.contains('active')) {
+            pushTree(overview.querySelector('.canvas-info-lightbox-card.permanent-bookmark-section .bookmark-tree'));
+        }
     } catch (_) { }
     return trees;
 }

@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { beforeEach, afterEach, test } = require('node:test');
 const loadCanvasRuntime = require('./helpers/load-canvas-runtime.cjs');
 
@@ -26,6 +28,120 @@ function focusOutside() {
   button.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }));
   button.focus();
 }
+
+function putInInformationSheet(card) {
+  const overlay = window.document.createElement('div');
+  overlay.className = 'canvas-mermaid-lightbox-overlay canvas-info-lightbox-overlay';
+  const sheet = window.document.createElement('div');
+  sheet.className = 'pele-diagram-container canvas-info-lightbox-sheet';
+  overlay.append(sheet);
+  window.document.body.append(overlay);
+  card.classList.add('canvas-info-lightbox-card');
+  sheet.append(card);
+}
+
+function installInformationView() {
+  const source = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/bookmark_canvas_module.js'), 'utf8');
+  const extract = name => {
+    const start = source.indexOf(`function ${name}(`);
+    const end = source.indexOf('\n}', start);
+    assert.ok(start >= 0 && end >= 0);
+    return source.slice(start, end + 2);
+  };
+  runtime.run(`let canvasInfoOverviewState = null;
+    function __wakeCanvasNodeFromLazyState() {}
+    function restoreCanvasNodeLayout() {}
+    ${['__clearCanvasInfoOverview', '__attachCanvasInfoResize', '__handlePermanentSectionControlsClick', 'openCanvasInfoOverview'].map(extract).join('\n')}`);
+}
+
+test('temporary descriptions enter editing in the information sheet and save changes', () => {
+  const fixture = window.createTempDescriptionFixture({ id: 'info-temp', descriptionMd: 'original' });
+  putInInformationSheet(fixture.nodeElement);
+  fixture.descriptionText.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  assert.equal(fixture.isEditing(), true);
+  const editor = fixture.descriptionText.__tiptapInstance;
+  assert.ok(editor);
+  editor.rawEditor.commands.insertContent('CHANGED');
+  fixture.nodeElement.__commitDescriptionEdit();
+  assert.match(window.sectionSaves.at(-1).descriptionMd, /CHANGED/);
+});
+
+test('permanent descriptions enter editing in the information sheet and save changes', () => {
+  const card = window.document.createElement('div');
+  card.id = 'permanentSection';
+  card.className = 'permanent-bookmark-section';
+  card.innerHTML = '<div class="permanent-section-tip-container"><div class="permanent-section-tip"></div><div class="permanent-section-tip-controls"><button class="permanent-section-tip-close"></button></div></div>';
+  window.document.body.append(card);
+  window.localStorage.setItem('test-main-tip', 'original');
+  window.bindPermanentSectionTipBehavior(card);
+  putInInformationSheet(card);
+  const text = card.querySelector('.permanent-section-tip');
+  text.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  const editor = text.__tiptapInstance;
+  assert.ok(editor);
+  editor.rawEditor.commands.insertContent('CHANGED');
+  card.__commitDescriptionEdit();
+  assert.match(window.localStorage.getItem('test-main-tip'), /CHANGED/);
+});
+
+test('blank cards can enter editing in the information sheet', () => {
+  const { node, element } = window.createBlankFixture('original');
+  putInInformationSheet(element);
+  element.querySelector('.md-canvas-editor').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  assert.equal(node.isEditing, true);
+  assert.ok(element.__tiptapInstance);
+  element.__tiptapInstance.rawEditor.commands.insertContent('CHANGED');
+  element.__exitEditMode();
+  assert.match(node.text, /CHANGED/);
+});
+
+test('actual diagrams inside an information sheet remain protected from description editing', () => {
+  const fixture = window.createTempDescriptionFixture({ id: 'info-diagram', descriptionMd: 'original' });
+  putInInformationSheet(fixture.nodeElement);
+  const diagram = window.document.createElement('div');
+  diagram.className = 'pele-diagram-container';
+  fixture.descriptionText.append(diagram);
+  diagram.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  assert.equal(fixture.isEditing(), false);
+});
+
+test('closing the information view commits a temporary description even with focus on its toolbar', async () => {
+  installInformationView();
+  const fixture = window.createTempDescriptionFixture({ id: 'info-close-temp', descriptionMd: 'original' });
+  runtime.run('openCanvasInfoOverview(document.getElementById("info-close-temp"))');
+  fixture.descriptionText.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  fixture.descriptionText.__tiptapInstance.rawEditor.commands.insertContent('SAVED');
+  await waitForFocus();
+  fixture.descriptionControls.querySelector('button').focus();
+  await waitForBlur();
+  assert.equal(fixture.isEditing(), true);
+  window.document.querySelector('.canvas-info-lightbox-overlay').__closeLightbox();
+  assert.equal(fixture.isEditing(), false);
+  assert.match(window.sectionSaves.at(-1).descriptionMd, /SAVED/);
+  assert.ok(!fixture.nodeElement.closest('.canvas-info-lightbox-overlay'));
+});
+
+test('closing the information view commits a permanent description even with focus on its toolbar', async () => {
+  installInformationView();
+  const card = window.document.createElement('div');
+  card.id = 'permanentSection';
+  card.className = 'permanent-bookmark-section';
+  card.innerHTML = '<div class="permanent-section-tip-container"><div class="permanent-section-tip"></div><div class="permanent-section-tip-controls"><button class="permanent-section-tip-close"></button></div></div>';
+  window.document.body.append(card);
+  window.localStorage.setItem('test-main-tip', 'original');
+  window.bindPermanentSectionTipBehavior(card);
+  runtime.run('openCanvasInfoOverview(document.getElementById("permanentSection"))');
+  const text = card.querySelector('.permanent-section-tip');
+  text.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  text.__tiptapInstance.rawEditor.commands.insertContent('SAVED');
+  await waitForFocus();
+  card.querySelector('.permanent-section-tip-controls button').focus();
+  await waitForBlur();
+  window.document.querySelector('.canvas-info-lightbox-overlay').__closeLightbox();
+  assert.match(window.localStorage.getItem('test-main-tip'), /SAVED/);
+  assert.equal(text.__tiptapInstance, null);
+  assert.ok(!card.closest('.canvas-info-lightbox-overlay'));
+});
 
 test('clicking outside commits a temporary note and destroys its editor', async () => {
   const fixture = note();
