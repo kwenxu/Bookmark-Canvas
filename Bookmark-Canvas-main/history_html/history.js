@@ -4698,6 +4698,8 @@ function getCanvasContainerFullscreenState() {
 }
 
 window.getOverlayContainer = function() {
+    const infoOverlay = window.__canvasInfoOverviewOverlay;
+    if (infoOverlay && infoOverlay.isConnected && infoOverlay.classList.contains('active')) return infoOverlay;
     const container = document.querySelector('.canvas-main-container');
     if (container && (document.fullscreenElement === container ||
                       document.webkitFullscreenElement === container ||

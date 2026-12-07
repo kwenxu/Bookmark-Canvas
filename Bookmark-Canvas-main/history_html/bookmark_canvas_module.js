@@ -1325,6 +1325,8 @@ function __bindCanvasSectionScrollPerformance(body) {
 
     // 树容器自己的滚动不应再冒泡到画布级 wheel 总监听，否则高刷设备会先卡主线程。
     body.addEventListener('wheel', (event) => {
+        // 信息大图的书签树随微画布漫游，不再使用原栏目内部滚动。
+        if (body.closest('.canvas-info-lightbox-card')) return;
         arm();
         // 缩放手势（Ctrl/Meta + wheel，包括触控板捏合映射）必须放行到画布级监听，
         // 否则会出现“空白区能缩放、卡片区不能缩放”的不一致。
@@ -12586,7 +12588,10 @@ function __ensurePermanentSectionCopyControlsBound() {
     if (canvasContent.dataset.permanentCopyControlsBound === 'true') return;
     canvasContent.dataset.permanentCopyControlsBound = 'true';
 
-    canvasContent.addEventListener('click', (e) => {
+    canvasContent.addEventListener('click', __handlePermanentSectionControlsClick, true);
+}
+
+function __handlePermanentSectionControlsClick(e) {
         const zoomBtn = e && e.target && e.target.closest ? e.target.closest('.canvas-layout-zoom-btn') : null;
         if (zoomBtn) {
             e.preventDefault();
@@ -12659,6 +12664,7 @@ function __ensurePermanentSectionCopyControlsBound() {
                     ? [copyId, `permanent-section-copy-${copyId}`]
                     : ['permanentSection', 'permanent-section'];
                 if (typeof window.triggerAreaSearch === 'function') {
+                    __clearCanvasInfoOverview(sectionEl);
                     window.triggerAreaSearch({
                         kind: 'permanent',
                         id: copyId || 'permanentSection',
@@ -12698,7 +12704,6 @@ function __ensurePermanentSectionCopyControlsBound() {
                 console.error('[Canvas] 删除永久栏目副本失败:', err);
             }
         }
-    }, true);
 }
 
 function __renderPermanentSectionCopyTree(tree) {
@@ -12995,6 +13000,7 @@ function removePermanentSectionCopy(sectionEl) {
 
     // Remove DOM first (avoid any future queries hitting it)
     try { sectionEl.remove(); } catch (_) { }
+    if (!sectionEl.isConnected) __clearCanvasInfoOverview(sectionEl);
 
     if (copyId) {
         // Remove persisted scroll / expand state (current+legacy partitions)
@@ -16735,6 +16741,7 @@ function __renderMdNodeImpl(node, options = {}) {
             }
         } else if (action === 'md-search-scope') {
             if (typeof window.triggerAreaSearch === 'function') {
+                __clearCanvasInfoOverview(el);
                 window.triggerAreaSearch({
                     kind: 'blank',
                     id: node.id,
@@ -17448,6 +17455,7 @@ function removeMdNode(id, deleteChildren = false, options = {}) {
         el.remove();
     }
     CanvasState.mdNodes = CanvasState.mdNodes.filter(n => n.id !== id);
+    if (el && !el.isConnected) __clearCanvasInfoOverview(el);
     // Remove edges connected to this markdown node
     removeEdgesForNode(id, { skipSave: true });
     if (!skipSave) {
@@ -19872,19 +19880,21 @@ function __updateCanvasMermaidLightboxHint(overlay) {
     });
 }
 
-function __ensureCanvasMermaidLightboxOverlay() {
-    let overlay = typeof window !== 'undefined' ? window.__canvasActiveLightboxOverlay : activeLightboxOverlay;
+function __ensureCanvasMermaidLightboxOverlay(options = {}) {
+    const isInfo = !!options.infoOverview;
+    let overlay = isInfo ? null : (typeof window !== 'undefined' ? window.__canvasActiveLightboxOverlay : activeLightboxOverlay);
     if (overlay && document.body && document.body.contains(overlay)) {
         __updateCanvasMermaidLightboxHint(overlay);
         return overlay;
     }
-    overlay = document.querySelector('.canvas-mermaid-lightbox-overlay');
+    overlay = document.querySelector(isInfo ? '.canvas-info-lightbox-overlay' : '.canvas-mermaid-lightbox-overlay:not(.canvas-info-lightbox-overlay)');
     if (!overlay) {
         overlay = document.createElement('div');
         overlay.className = 'canvas-mermaid-lightbox-overlay';
+        if (isInfo) overlay.classList.add('canvas-info-lightbox-overlay');
         overlay.setAttribute('role', 'dialog');
         overlay.setAttribute('aria-modal', 'true');
-        overlay.setAttribute('aria-label', 'Mermaid 图表全屏微画布');
+        overlay.setAttribute('aria-label', isInfo ? '信息大图' : 'Mermaid 图表全屏微画布');
         overlay.innerHTML = `
             <div class="canvas-mermaid-lightbox-header">
                 <button type="button" class="canvas-mermaid-lightbox-btn btn-help" data-action="help" title="快捷键与手势说明" aria-label="快捷键与手势说明">
@@ -19921,38 +19931,43 @@ function __ensureCanvasMermaidLightboxOverlay() {
         });
 
         overlay.addEventListener('contextmenu', (e) => {
+            if (isInfo && e.target.closest('.canvas-info-lightbox-card')) return;
             e.preventDefault();
         });
         // 浮层内点击不转移焦点：从编辑态打开预览时，卡片/备注不会因失焦而退出编辑（允许点击表格内的超链接）
         overlay.addEventListener('mousedown', (e) => {
+            if (isInfo) return;
             if (e.target && e.target.closest && e.target.closest('a[href]')) return;
             e.preventDefault();
         });
         overlay.addEventListener('dragstart', (e) => {
+            if (isInfo) return;
             e.preventDefault();
         });
         overlay.addEventListener('selectstart', (e) => {
+            if (isInfo) return;
             e.preventDefault();
         });
     }
     __updateCanvasMermaidLightboxHint(overlay);
-    activeLightboxOverlay = overlay;
-    if (typeof window !== 'undefined') {
+    if (!isInfo) activeLightboxOverlay = overlay;
+    if (!isInfo && typeof window !== 'undefined') {
         window.__canvasActiveLightboxOverlay = overlay;
     }
     return overlay;
 }
 
-function __openCanvasMermaidLightbox(wrapper) {
+function __openCanvasMermaidLightbox(wrapper, options = {}) {
     if (!wrapper) return;
-    __deselectCanvasMermaidDiagram(wrapper);
+    const isInfo = !!options.infoOverview;
+    if (!isInfo) __deselectCanvasMermaidDiagram(wrapper);
 
-    const isTableLightbox = wrapper.hasAttribute('data-canvas-md-table');
+    const isTableLightbox = !isInfo && wrapper.hasAttribute('data-canvas-md-table');
     const table = isTableLightbox ? wrapper.querySelector('table') : null;
-    const svg = !isTableLightbox ? wrapper.querySelector('svg') : null;
-    if (!svg && !table) return;
+    const svg = !isTableLightbox && !isInfo ? wrapper.querySelector('svg') : null;
+    if (!isInfo && !svg && !table) return;
 
-    const overlay = __ensureCanvasMermaidLightboxOverlay();
+    const overlay = __ensureCanvasMermaidLightboxOverlay({ infoOverview: isInfo });
     const viewport = overlay.querySelector('.canvas-mermaid-lightbox-viewport');
     const content = overlay.querySelector('.canvas-mermaid-lightbox-content');
     const zoomDisplay = overlay.querySelector('.canvas-mermaid-lightbox-zoom-display');
@@ -19968,7 +19983,12 @@ function __openCanvasMermaidLightbox(wrapper) {
     let sheetTotalW = 896;
     let sheetTotalH = 672;
 
-    if (svg) {
+    if (isInfo) {
+        sheet.classList.add('canvas-info-lightbox-sheet');
+        sheet.style.width = 'min(880px, 80vw)';
+        content.appendChild(sheet);
+        options.mount(sheet, overlay);
+    } else if (svg) {
         const clonedSvg = svg.cloneNode(true);
         clonedSvg.classList.add('pele-lightbox-cloned-svg');
         sheet.appendChild(clonedSvg);
@@ -20031,7 +20051,7 @@ function __openCanvasMermaidLightbox(wrapper) {
     }
 
     const refreshTableSheetBounds = () => {
-        if (!isTableLightbox) return;
+        if (!isTableLightbox && !isInfo) return;
         const sw = sheet.offsetWidth || sheet.scrollWidth;
         const sh = sheet.offsetHeight || sheet.scrollHeight;
         if (sw > 0 && sh > 0) {
@@ -20551,9 +20571,9 @@ function __openCanvasMermaidLightbox(wrapper) {
 
         const fitScale = Math.min(availW / sheetTotalW, availH / sheetTotalH);
         const maxFitScale = isTableLightbox ? 1.15 : 5.0;
-        const targetS = Math.max(0.15, Math.min(maxFitScale, fitScale));
+        const targetS = isInfo ? Math.min(1, availW / sheetTotalW) : Math.max(0.15, Math.min(maxFitScale, fitScale));
         const targetX = (vpW - sheetTotalW * targetS) / 2;
-        const targetY = (vpH - sheetTotalH * targetS) / 2;
+        const targetY = isInfo ? 24 : (vpH - sheetTotalH * targetS) / 2;
 
         if (animate) {
             animateGlideTo(targetS, targetX, targetY);
@@ -20573,7 +20593,7 @@ function __openCanvasMermaidLightbox(wrapper) {
         const vpH = vpRect.height || (typeof window !== 'undefined' ? window.innerHeight : 800) || 800;
         const targetS = 1;
         const targetX = (vpW - sheetTotalW) / 2;
-        const targetY = (vpH - sheetTotalH) / 2;
+        const targetY = isInfo ? 24 : (vpH - sheetTotalH) / 2;
 
         animateGlideTo(targetS, targetX, targetY);
     };
@@ -20610,7 +20630,7 @@ function __openCanvasMermaidLightbox(wrapper) {
 
     // 打开时无缝自适应居中，无需动画滑动延迟
     fitToView(false);
-    if (isTableLightbox && typeof requestAnimationFrame === 'function') {
+    if ((isTableLightbox || isInfo) && typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
             if (overlay.classList.contains('active')) {
                 fitToView(false);
@@ -20649,6 +20669,7 @@ function __openCanvasMermaidLightbox(wrapper) {
             if (helpBtn) helpBtn.classList.remove('active');
         }
         if (e.target && e.target.closest && e.target.closest('.canvas-mermaid-lightbox-header, button, input, select, textarea, a[href]')) return;
+        if (isInfo && e.button === 0 && !viewport.classList.contains('space-pressed') && e.target.closest('.canvas-info-lightbox-card')) return;
         // 支持左键 (0)、中键 (1)、Mac Ctrl+单击/右键 (2)
         if (e.button !== undefined && e.button !== 0 && e.button !== 1 && e.button !== 2) return;
 
@@ -20915,6 +20936,7 @@ function __openCanvasMermaidLightbox(wrapper) {
 
     const onDblClick = (e) => {
         if (e.target && e.target.closest && e.target.closest('button, a')) return;
+        if (isInfo && e.target.closest('.canvas-info-lightbox-card')) return;
         e.preventDefault();
         e.stopPropagation();
         fitToView();
@@ -20922,6 +20944,15 @@ function __openCanvasMermaidLightbox(wrapper) {
 
     const onKeyDown = (e) => {
         if (!overlay.classList.contains('active')) return;
+        if (isInfo && document.querySelector('.canvas-mermaid-lightbox-overlay.active:not(.canvas-info-lightbox-overlay)')) return;
+        if (isInfo && e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+        if (isInfo && /^Arrow(Left|Right|Up|Down)$/.test(e.key) && e.target && e.target.closest && e.target.closest('.canvas-info-resize-handle')) return;
+        if (isInfo && (e.key === ' ' || e.key === 'Enter') && e.target && e.target.closest && e.target.closest('summary, button')) return;
+        if (isInfo && e.key === 'Escape') {
+            const menu = overlay.querySelector('#bookmark-context-menu');
+            const submenu = overlay.querySelector('#bookmark-context-submenu');
+            if ((menu && menu.style.display !== 'none') || (submenu && submenu.style.display !== 'none') || overlay.querySelector('.tag-popover:not([hidden])')) return;
+        }
         if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
@@ -21025,6 +21056,7 @@ function __openCanvasMermaidLightbox(wrapper) {
         cancelAllZoomAnimations();
         overlay.classList.remove('active');
         try { if (typeof overlay.hidePopover === 'function' && overlay.matches(':popover-open')) overlay.hidePopover(); } catch (_) { }
+        if (isInfo && typeof options.onClose === 'function') options.onClose(sheet, overlay);
         content.innerHTML = '';
         if (overlay.__cleanupListeners) {
             overlay.__cleanupListeners();
@@ -21040,9 +21072,11 @@ function __openCanvasMermaidLightbox(wrapper) {
     window.addEventListener('pointermove', onPointerMove, true);
     window.addEventListener('pointerup', onPointerUp, true);
     window.addEventListener('pointercancel', onPointerUp, true);
-    viewport.addEventListener('contextmenu', preventEvent);
-    viewport.addEventListener('dragstart', preventEvent);
-    viewport.addEventListener('selectstart', preventEvent);
+    if (!isInfo) {
+        viewport.addEventListener('contextmenu', preventEvent);
+        viewport.addEventListener('dragstart', preventEvent);
+        viewport.addEventListener('selectstart', preventEvent);
+    }
     viewport.addEventListener('wheel', onWheel, { passive: false });
     viewport.addEventListener('dblclick', onDblClick);
     window.addEventListener('keydown', onKeyDown, true);
@@ -21074,9 +21108,11 @@ function __openCanvasMermaidLightbox(wrapper) {
         window.removeEventListener('pointermove', onPointerMove, true);
         window.removeEventListener('pointerup', onPointerUp, true);
         window.removeEventListener('pointercancel', onPointerUp, true);
-        viewport.removeEventListener('contextmenu', preventEvent);
-        viewport.removeEventListener('dragstart', preventEvent);
-        viewport.removeEventListener('selectstart', preventEvent);
+        if (!isInfo) {
+            viewport.removeEventListener('contextmenu', preventEvent);
+            viewport.removeEventListener('dragstart', preventEvent);
+            viewport.removeEventListener('selectstart', preventEvent);
+        }
         viewport.removeEventListener('wheel', onWheel);
         viewport.removeEventListener('dblclick', onDblClick);
         window.removeEventListener('keydown', onKeyDown, true);
@@ -23366,6 +23402,7 @@ function __renderTempNodeImpl(section, options = {}) {
         event.preventDefault();
         event.stopPropagation();
         if (typeof window.triggerAreaSearch === 'function') {
+            __clearCanvasInfoOverview(nodeElement);
             window.triggerAreaSearch({
                 kind: 'temp',
                 id: section.id,
@@ -24817,7 +24854,7 @@ function loadMoreRootItems(section, treeContainer, loadMoreBtn) {
         if (!Array.isArray(section.items) || !section.items.length) return false;
 
         // 低细节/休眠状态下不加载，避免无意义创建 DOM
-        if (CanvasState.lowDetailActive || section.dormant) return false;
+        if ((CanvasState.lowDetailActive || section.dormant) && !treeContainer.closest('.canvas-info-lightbox-card')) return false;
 
         const total = section.items.length;
         const startIndex = parseInt(loadMoreBtn.dataset.startIndex, 10) || 0;
@@ -25162,7 +25199,7 @@ function loadFolderChildren(section, parentItemId, childrenContainer) {
         }
 
         // 低细节/休眠状态下不加载，避免无意义创建 DOM
-        if (CanvasState.lowDetailActive || section.dormant) return false;
+        if ((CanvasState.lowDetailActive || section.dormant) && !childrenContainer.closest('.canvas-info-lightbox-card')) return false;
 
         const folderId = `${section.id}-${parentItemId}`;
         LAZY_LOAD_THRESHOLD.expandedFolders.add(folderId);
@@ -25315,7 +25352,7 @@ function loadMoreChildren(section, parentItemId, startIndex, loadMoreBtn) {
         }
 
         // 低细节/休眠状态下不加载，避免无意义创建 DOM
-        if (CanvasState.lowDetailActive || section.dormant) return false;
+        if ((CanvasState.lowDetailActive || section.dormant) && !loadMoreBtn.closest('.canvas-info-lightbox-card')) return false;
 
         const childrenContainer = loadMoreBtn.closest('.tree-children');
         if (!childrenContainer) {
@@ -25400,7 +25437,7 @@ function loadAllChildren(section, parentItemId, loadAllBtn) {
         const itemEntry = findTempItemEntry(section.id, parentItemId);
         if (!itemEntry || !itemEntry.item || !itemEntry.item.children) return false;
 
-        if (CanvasState.lowDetailActive || section.dormant) return false;
+        if ((CanvasState.lowDetailActive || section.dormant) && !loadAllBtn.closest('.canvas-info-lightbox-card')) return false;
 
         const childrenContainer = loadAllBtn.closest('.tree-children');
         if (!childrenContainer) return false;
@@ -26736,6 +26773,7 @@ function removeTempNode(sectionId, options = {}) {
     }
 
     CanvasState.tempSections = CanvasState.tempSections.filter(section => section.id !== sectionId);
+    if (element && !element.isConnected) __clearCanvasInfoOverview(element);
     // Remove all edges connected to this section
     removeEdgesForNode(sectionId, { skipSave: true });
 
@@ -26867,6 +26905,7 @@ function _doClearCanvas(includeCopies) {
                 if (el) {
                     try { __cleanupCanvasNodeTiptapInstances(el); } catch (_) { }
                     el.remove();
+                    __clearCanvasInfoOverview(el);
                 }
             }
         });
@@ -26880,6 +26919,7 @@ function _doClearCanvas(includeCopies) {
                 if (el) {
                     try { __cleanupMdNodeElementLifecycle(el); } catch (_) { }
                     el.remove();
+                    __clearCanvasInfoOverview(el);
                 }
             }
         });
@@ -26912,6 +26952,7 @@ function _doClearCanvas(includeCopies) {
         copies.forEach(el => {
             try { __cleanupCanvasNodeTiptapInstances(el); } catch (_) { }
             el.remove();
+            __clearCanvasInfoOverview(el);
         });
         try {
             if (typeof __writePermanentSectionCopies === 'function') {
@@ -29338,6 +29379,7 @@ function __removeRuntimeTempSectionsByIds(sectionIds) {
             if (el) {
                 try { __cleanupCanvasNodeTiptapInstances(el); } catch (__) { }
                 el.remove();
+                __clearCanvasInfoOverview(el);
             }
         } catch (_) { }
     });
@@ -46300,6 +46342,171 @@ function scheduleMaximizedNodesRefresh(options = {}) {
     return true;
 }
 
+let canvasInfoOverviewState = null;
+
+function __attachCanvasInfoResize(sheet, card, overlay) {
+    const isEn = typeof getCanvasLanguage === 'function' && String(getCanvasLanguage()).toLowerCase().startsWith('en');
+    const handles = [
+        { kind: 'width', label: isEn ? 'Adjust card width' : '调整卡片宽度' },
+        { kind: 'both', label: isEn ? 'Adjust card width and height' : '调整卡片宽度和高度' }
+    ];
+    let drag = null;
+    const dimensions = () => ({
+        width: card.offsetWidth || parseFloat(sheet.style.width) || 880,
+        height: card.offsetHeight || parseFloat(sheet.style.getPropertyValue('--canvas-info-min-height')) || 160
+    });
+    const updateSize = (width, height) => {
+        if (Number.isFinite(width)) sheet.style.width = `${Math.round(Math.max(320, Math.min(4800, width)))}px`;
+        if (Number.isFinite(height)) sheet.style.setProperty('--canvas-info-min-height', `${Math.round(Math.max(160, Math.min(12000, height)))}px`);
+    };
+    const onMove = (event) => {
+        if (!drag || event.pointerId !== drag.pointerId) return;
+        const dx = (event.clientX - drag.x) / drag.scale;
+        const dy = (event.clientY - drag.y) / drag.scale;
+        if (Math.abs(dx) + Math.abs(dy) > 2) drag.handle.__canvasInfoSuppressClick = true;
+        updateSize(drag.width + dx, drag.kind === 'both' ? drag.height + dy : null);
+        event.preventDefault();
+    };
+    const onEnd = (event) => {
+        if (drag && event.pointerId === drag.pointerId) {
+            const handle = drag.handle;
+            drag = null;
+            setTimeout(() => { handle.__canvasInfoSuppressClick = false; }, 0);
+        }
+    };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+    handles.forEach(({ kind, label }) => {
+        const handle = document.createElement('button');
+        handle.type = 'button';
+        handle.className = `canvas-info-resize-handle canvas-info-resize-${kind}`;
+        handle.textContent = kind === 'width' ? '↔' : '↘';
+        handle.setAttribute('aria-label', isEn ? `${label}; use arrow keys` : `${label}，可用方向键调整`);
+        handle.title = isEn ? `${label} · drag or use arrow keys; click to enlarge, Shift-click to shrink` : `${label} · 拖动或使用方向键；单击放大，Shift 单击缩小`;
+        handle.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0) return;
+            const size = dimensions();
+            const actualScale = sheet.offsetWidth ? sheet.getBoundingClientRect().width / sheet.offsetWidth : 0;
+            drag = { ...size, x: event.clientX, y: event.clientY, pointerId: event.pointerId, kind, handle,
+                scale: actualScale > 0 ? actualScale : (typeof overlay.__getScale === 'function' ? overlay.__getScale() : 1) || 1 };
+            handle.__canvasInfoSuppressClick = false;
+            try { handle.setPointerCapture(event.pointerId); } catch (_) { }
+            event.preventDefault();
+            event.stopPropagation();
+        });
+        handle.addEventListener('click', (event) => {
+            if (handle.__canvasInfoSuppressClick) { handle.__canvasInfoSuppressClick = false; return; }
+            const size = dimensions();
+            const step = event.shiftKey ? -100 : 100;
+            updateSize(size.width + step, kind === 'both' ? size.height + step : null);
+        });
+        handle.addEventListener('keydown', (event) => {
+            const size = dimensions();
+            const step = event.shiftKey ? 100 : 20;
+            if (event.key === 'ArrowLeft') updateSize(size.width - step, null);
+            else if (event.key === 'ArrowRight') updateSize(size.width + step, null);
+            else if (kind === 'both' && event.key === 'ArrowUp') updateSize(null, size.height - step);
+            else if (kind === 'both' && event.key === 'ArrowDown') updateSize(null, size.height + step);
+            else return;
+            event.preventDefault();
+            event.stopPropagation();
+        });
+        sheet.appendChild(handle);
+    });
+    return () => {
+        drag = null;
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onEnd, true);
+        window.removeEventListener('pointercancel', onEnd, true);
+    };
+}
+
+function __clearCanvasInfoOverview(element = null) {
+    const state = canvasInfoOverviewState;
+    if (!state || (element && state.element !== element)) return;
+    const nested = state.overlay && state.overlay.querySelector('.canvas-mermaid-lightbox-overlay.active:not(.canvas-info-lightbox-overlay)');
+    if (nested && typeof nested.__closeLightbox === 'function') nested.__closeLightbox();
+    if (state.overlay && typeof state.overlay.__closeLightbox === 'function') state.overlay.__closeLightbox();
+}
+
+function openCanvasInfoOverview(element) {
+    if (!element || !element.isConnected) return false;
+    if (canvasInfoOverviewState && canvasInfoOverviewState.element === element) return true;
+    if (canvasInfoOverviewState) __clearCanvasInfoOverview();
+    if (__isNodeMaximized(element)) restoreCanvasNodeLayout(element, { locate: false });
+    __wakeCanvasNodeFromLazyState(element);
+    if (!element.isConnected || !element.parentNode) return false;
+
+    const originalParent = element.parentNode;
+    const marker = document.createComment('canvas-info-overview');
+    originalParent.insertBefore(marker, element);
+    const previousFocus = document.activeElement;
+    const state = { element, marker, overlay: null, previousFocus };
+    canvasInfoOverviewState = state;
+    try {
+        __openCanvasMermaidLightbox(element, {
+            infoOverview: true,
+            mount(sheet, overlay) {
+                state.overlay = overlay;
+                window.__canvasInfoOverviewOverlay = overlay;
+                element.classList.add('canvas-info-lightbox-card');
+                sheet.appendChild(element);
+                sheet.addEventListener('click', __handlePermanentSectionControlsClick, true);
+                state.cleanupResize = __attachCanvasInfoResize(sheet, element, overlay);
+                if (window.CanvasInfoMetrics && typeof window.CanvasInfoMetrics.attach === 'function') {
+                    state.cleanupMetrics = window.CanvasInfoMetrics.attach(element);
+                }
+            },
+            onClose(sheet, overlay) {
+                const focused = document.activeElement;
+                if (focused && sheet.contains(focused) && typeof focused.blur === 'function') focused.blur();
+                if (typeof window.hideContextMenu === 'function') window.hideContextMenu();
+                if (typeof state.cleanupResize === 'function') state.cleanupResize();
+                if (typeof state.cleanupMetrics === 'function') state.cleanupMetrics();
+                canvasInfoOverviewState = null;
+                window.__canvasInfoOverviewOverlay = null;
+                const current = (element.id && document.getElementById(element.id)) || element;
+                if (sheet.contains(current) && marker.isConnected && marker.parentNode) {
+                    current.classList.remove('canvas-info-lightbox-card');
+                    marker.parentNode.insertBefore(current, marker);
+                } else if (sheet.contains(current) && originalParent.isConnected && !Array.from(originalParent.children).some(child => child.id && child.id === current.id)) {
+                    current.classList.remove('canvas-info-lightbox-card');
+                    originalParent.appendChild(current);
+                }
+                marker.remove();
+                const destination = (typeof window.getOverlayContainer === 'function' && window.getOverlayContainer()) || document.body;
+                Array.from(overlay.children).forEach(child => {
+                    if (!child.classList.contains('canvas-mermaid-lightbox-header') && !child.classList.contains('canvas-mermaid-lightbox-viewport')) {
+                        destination.appendChild(child);
+                    }
+                });
+                if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+                    try { previousFocus.focus({ preventScroll: true }); } catch (_) { }
+                }
+            }
+        });
+    } catch (error) {
+        if (typeof state.cleanupResize === 'function') state.cleanupResize();
+        if (typeof state.cleanupMetrics === 'function') state.cleanupMetrics();
+        if (marker.isConnected && marker.parentNode) marker.parentNode.insertBefore(element, marker);
+        marker.remove();
+        element.classList.remove('canvas-info-lightbox-card');
+        if (state.overlay) {
+            state.overlay.classList.remove('active');
+            try { if (typeof state.overlay.hidePopover === 'function' && state.overlay.matches(':popover-open')) state.overlay.hidePopover(); } catch (_) { }
+            if (typeof state.overlay.__cleanupListeners === 'function') state.overlay.__cleanupListeners();
+            const content = state.overlay.querySelector('.canvas-mermaid-lightbox-content');
+            if (content) content.innerHTML = '';
+        }
+        canvasInfoOverviewState = null;
+        window.__canvasInfoOverviewOverlay = null;
+        console.error('[Canvas] Failed to open information view:', error);
+        return false;
+    }
+    return true;
+}
+
 function maximizeCanvasNode(element, options = {}) {
     if (!element) return;
     // Finish an active resize before saving/replacing the normal card geometry.
@@ -46420,6 +46627,7 @@ function maximizeCanvasNode(element, options = {}) {
 
 function restoreCanvasNodeLayout(element, options = {}) {
     if (!element || !element.dataset) return;
+    __clearCanvasInfoOverview(element);
     if (!__isNodeMaximized(element)) return;
     __closeFullscreenDeleteConfirmPopover();
     __setFullscreenPreloadReady(element, false);
@@ -46488,6 +46696,8 @@ function restoreCanvasNodeLayout(element, options = {}) {
 
 function exitOrphanedNodeFullscreenState() {
     if (document.querySelector('.canvas-node-maximized')) return false;
+
+    __clearCanvasInfoOverview();
 
     CanvasState.pendingMaximizedDescriptor = null;
     CanvasState.maximizedRestoreTaskKey = '';
@@ -47942,6 +48152,8 @@ window.CanvasModule = {
     pulseBreathingEffect: pulseBreathingEffect,
     navigateToViewport: navigateToViewport,
     toggleElementFullscreen,
+    openInfoOverview: openCanvasInfoOverview,
+    closeInfoOverview: __clearCanvasInfoOverview,
     exitOrphanedNodeFullscreenState,
     togglePermanentSectionPin,
     refreshPermanentSectionActionLabels,

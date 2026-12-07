@@ -5362,6 +5362,175 @@ html.side-panel-mode .perf-tri-state button {
     -webkit-user-drag: none !important;
 }
 
+/* 信息大图使用同一微画布，但卡片内容仍可操作和选择。 */
+.canvas-info-lightbox-overlay .canvas-info-lightbox-sheet {
+    overflow: visible !important;
+    max-width: none;
+}
+
+.canvas-info-lightbox-overlay .canvas-info-lightbox-sheet,
+.canvas-info-lightbox-overlay .canvas-info-lightbox-sheet * {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+}
+
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card {
+    position: relative !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: max(160px, var(--canvas-info-min-height, 160px)) !important;
+    max-height: none !important;
+    transform: none !important;
+    margin: 0 !important;
+    cursor: auto !important;
+}
+
+.canvas-info-lightbox-overlay .canvas-info-resize-handle {
+    position: absolute;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border: 1px solid rgba(148, 163, 184, .7);
+    border-radius: 7px;
+    background: #f8fafc;
+    color: #475569;
+    font-size: 17px;
+    line-height: 1;
+    touch-action: none;
+    -webkit-user-select: none !important;
+    user-select: none !important;
+}
+
+.canvas-info-lightbox-overlay .canvas-info-resize-handle:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+}
+
+.canvas-info-lightbox-overlay .canvas-info-resize-width { top: 40px; right: 32px; cursor: ew-resize; }
+.canvas-info-lightbox-overlay .canvas-info-resize-both { bottom: 20px; right: 32px; cursor: nwse-resize; }
+[data-theme="dark"] .canvas-info-lightbox-overlay .canvas-info-resize-handle { background: #30343b; color: #e2e8f0; }
+
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .permanent-section-body,
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .temp-node-body,
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .md-canvas-editor,
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .md-canvas-text {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+}
+
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .permanent-section-tip,
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .temp-node-description {
+    max-height: none !important;
+    overflow: visible !important;
+}
+
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .resize-handle,
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .canvas-node-anchor,
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .canvas-node-fullscreen-btn {
+    display: none !important;
+}
+
+/* Three aligned metadata columns sit before the existing, indented tree. */
+.canvas-info-lightbox-card {
+    --canvas-info-created-width: 106px;
+    --canvas-info-visited-width: 106px;
+    --canvas-info-visits-width: 72px;
+    --canvas-info-columns-width: calc(var(--canvas-info-created-width) + var(--canvas-info-visited-width) + var(--canvas-info-visits-width));
+}
+
+.canvas-info-lightbox-card.canvas-info-hide-created { --canvas-info-created-width: 0px; }
+.canvas-info-lightbox-card.canvas-info-hide-visited { --canvas-info-visited-width: 0px; }
+.canvas-info-lightbox-card.canvas-info-hide-visits { --canvas-info-visits-width: 0px; }
+
+.canvas-info-lightbox-card .bookmark-tree {
+    padding-left: var(--canvas-info-columns-width);
+    min-width: calc(var(--canvas-info-columns-width) + 240px);
+    box-sizing: border-box;
+}
+
+.canvas-info-metrics-header {
+    display: flex;
+    align-items: center;
+    min-height: 32px;
+    margin-left: calc(-1 * var(--canvas-info-columns-width));
+    color: var(--text-secondary, #64748b);
+    font-size: 12px;
+    border-bottom: 1px solid var(--border-color, #d1d5db);
+    margin-bottom: 8px;
+}
+
+.canvas-info-metrics-columns {
+    display: grid;
+    grid-template-columns: var(--canvas-info-created-width) var(--canvas-info-visited-width) var(--canvas-info-visits-width);
+    width: var(--canvas-info-columns-width);
+    flex: 0 0 var(--canvas-info-columns-width);
+    font-variant-numeric: tabular-nums;
+}
+
+.canvas-info-metrics-columns > span {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    padding-right: 8px;
+}
+
+.canvas-info-lightbox-card.canvas-info-hide-created .canvas-info-metric-created,
+.canvas-info-lightbox-card.canvas-info-hide-visited .canvas-info-metric-visited,
+.canvas-info-lightbox-card.canvas-info-hide-visits .canvas-info-metric-visits {
+    visibility: hidden;
+}
+
+.canvas-info-lightbox-card .tree-item {
+    position: relative;
+}
+
+.canvas-info-metrics {
+    position: absolute;
+    left: calc(-1 * (var(--canvas-info-columns-width) + var(--canvas-info-indent, 0px)));
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-secondary, #64748b);
+    font-size: 12px;
+    pointer-events: auto;
+    cursor: default;
+}
+
+.canvas-info-metric-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.canvas-info-metrics-tree-label { flex: 1; }
+.canvas-info-fields { position: relative; margin-left: auto; }
+.canvas-info-fields > summary { cursor: pointer; padding: 4px 8px; }
+.canvas-info-fields-panel {
+    position: absolute;
+    right: 0;
+    top: 100%;
+    z-index: 20;
+    min-width: 120px;
+    padding: 8px;
+    border: 1px solid var(--border-color, #d1d5db);
+    border-radius: 8px;
+    background: var(--bg-elevated, #fff);
+    color: var(--text-primary, #1f2937);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+}
+.canvas-info-fields-panel label { display: flex; align-items: center; gap: 6px; padding: 4px; white-space: nowrap; }
+
 .canvas-mermaid-lightbox-content svg.pele-lightbox-cloned-svg {
     display: block;
     max-width: none !important;

@@ -20992,6 +20992,9 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
 
     const lang = currentLang || 'zh_CN';
     const menuItems = [];
+    const infoOverviewOwner = treeType !== 'canvas' && e.target && e.target.closest
+        ? e.target.closest('.permanent-bookmark-section, .temp-canvas-node')
+        : null;
     const preferredPermanentParentId = treeType === 'permanent' ? __resolvePermanentBlankAddParentIdFromEvent(e) : null;
     const canvasPosition = treeType === 'canvas' ? __resolveCanvasContextMenuPositionFromEvent(e) : null;
 
@@ -21054,6 +21057,15 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
     }
 
     if (treeType !== 'canvas') {
+        if (infoOverviewOwner) {
+            menuItems.push({
+                action: 'info-overview-blank',
+                label: lang === 'zh_CN' ? '信息大图' : 'Information view',
+                icon: 'book-open',
+                sectionId,
+                treeType
+            });
+        }
         menuItems.push({
             action: 'add-entry-blank',
             labelHTML: `<span class="swsg-title">${lang === 'zh_CN' ? '添加' : 'Add'}</span><div class="swsg-badge-row"><span class="sub-badge" data-sub-action="add-template-run">${lang === 'zh_CN' ? '上次' : 'Last'}</span></div>`,
@@ -21151,7 +21163,11 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
 
             hideContextMenu();
 
-            if (action === 'add-permanent-copy-at-position') {
+            if (action === 'info-overview-blank') {
+                if (window.CanvasModule && typeof window.CanvasModule.openInfoOverview === 'function') {
+                    window.CanvasModule.openInfoOverview(infoOverviewOwner);
+                }
+            } else if (action === 'add-permanent-copy-at-position') {
                 const left = Number(canvasLeft);
                 const top = Number(canvasTop);
                 const sourceSection = document.getElementById('permanentSection') || document.querySelector('.permanent-bookmark-section');
@@ -21234,6 +21250,7 @@ function __getCanvasObjectMenuLabels() {
     const lang = currentLang || 'zh_CN';
     return {
         fullscreen: lang === 'zh_CN' ? '全屏' : 'Fullscreen',
+        infoOverview: lang === 'zh_CN' ? '信息大图' : 'Information view',
         locate: lang === 'zh_CN' ? '定位' : 'Locate',
         rename: lang === 'zh_CN' ? '重命名' : 'Rename',
         pin: lang === 'zh_CN' ? '置顶' : 'Pin',
@@ -21575,6 +21592,7 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
     const canvas = window.CanvasModule || {};
     const type = target && target.type;
     const sectionEl = target && target.sectionElement;
+    if (action === 'info-overview' && canvas.openInfoOverview) return canvas.openInfoOverview(sectionEl);
     if (action === 'fullscreen' && canvas.toggleElementFullscreen) return canvas.toggleElementFullscreen(sectionEl);
     if (action === 'locate') {
         if (type === 'temporary' && canvas.locateSection) return canvas.locateSection(target.sectionId);
@@ -21695,6 +21713,9 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
     if (action === 'export-html') return __exportBookmarkTreeObject(target, 'html');
     if (action === 'search-scope') {
         const type = target && target.type;
+        if (sectionEl && canvas.closeInfoOverview && typeof window.triggerAreaSearch === 'function') {
+            canvas.closeInfoOverview(sectionEl);
+        }
         if (type === 'permanent' || type === 'permanent-copy') {
             const copyId = String(target.copyId || '').trim();
             const memberIds = copyId
@@ -21737,6 +21758,7 @@ function showBookmarkTreeObjectContextMenu(e, target) {
     const type = target && target.type;
     const items = [
         { action: 'fullscreen', label: labels.fullscreen, icon: 'expand' },
+        { action: 'info-overview', label: labels.infoOverview, icon: 'book-open' },
         { action: 'locate', label: labels.locate, icon: 'crosshairs' }
     ];
     if (type === 'temporary') {
