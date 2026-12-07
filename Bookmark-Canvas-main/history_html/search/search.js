@@ -9336,6 +9336,12 @@ function renderCanvasGridDetailsBubbleIconHtml(item, rowData, itemRow, tabRow) {
     return `<i class="fas fa-bookmark" style="color:#f59e0b; font-size:14px;"></i>`;
 }
 
+function renderCanvasCardContentDatesHtml(item, isZh) {
+    if (!item || (item.type !== 'temp-section' && item.type !== 'permanent-section')) return '';
+    const displayDate = value => value ? getBookmarkItemCreationTime({ dateAdded: value }).dateOnly : (isZh ? '暂无数据' : 'Unavailable');
+    return `<div class="canvas-card-content-dates"><div>${isZh ? '最早内容创建' : 'Oldest content created'}: ${escapeHtml(displayDate(item.contentOldestCreated))}</div><div>${isZh ? '最新内容创建' : 'Newest content created'}: ${escapeHtml(displayDate(item.contentNewestCreated))}</div></div>`;
+}
+
 function showGridItemDetailsBubble(targetBtn, itemId, itemIndex = -1) {
     if (!targetBtn || !document.body.contains(targetBtn)) return;
     hideGridDetailsBubble();
@@ -9900,7 +9906,7 @@ function showGridItemDetailsBubble(targetBtn, itemId, itemIndex = -1) {
                 const detailsCollapsible = itemRow.querySelector('.canvas-bookmark-details-collapsible');
                 if (detailsCollapsible && detailsCollapsible.innerHTML.trim()) {
                     bodyHtml += detailsCollapsible.innerHTML;
-                    if (!bodyHtml.includes('search-result-creation-time-row') && item && item.type !== 'domain-group') {
+                    if (searchUiState?.activeMode !== 'structure' && !bodyHtml.includes('search-result-creation-time-row') && item && item.type !== 'domain-group') {
                         const timeHtml = renderBookmarkCreationTimeHtml(item, isZh);
                         if (timeHtml) {
                             if (bodyHtml.includes('search-result-path-hint')) {
@@ -9924,7 +9930,7 @@ function showGridItemDetailsBubble(targetBtn, itemId, itemIndex = -1) {
                     const pList = Array.isArray(item.parentPaths) ? item.parentPaths : [item.parentPath];
                     fallbackHtml += `<div class="search-result-path-hint" style="margin-bottom:4px;"><i class="fas fa-folder" style="color:#2563eb; margin-right:4px;"></i>${escapeHtml(pList.join(' / '))}</div>`;
                 }
-                const creationTimeHtml = renderBookmarkCreationTimeHtml(item, isZh);
+                const creationTimeHtml = searchUiState?.activeMode !== 'structure' ? renderBookmarkCreationTimeHtml(item, isZh) : '';
                 if (creationTimeHtml) {
                     fallbackHtml += creationTimeHtml;
                 }
@@ -9955,6 +9961,9 @@ function showGridItemDetailsBubble(targetBtn, itemId, itemIndex = -1) {
                 if (fallbackHtml) {
                     bodyHtml = fallbackHtml;
                 }
+            }
+            if (searchUiState?.activeMode === 'structure' && item && (item.type === 'temp-section' || item.type === 'permanent-section')) {
+                bodyHtml += renderCanvasCardContentDatesHtml(item, isZh);
             }
             if (!bodyHtml.trim()) {
                 bodyHtml = `<div style="color:var(--text-tertiary); font-size:11px; padding:4px 0;">${isZh ? '暂无额外信息' : 'No additional information'}</div>`;
@@ -10017,7 +10026,7 @@ function showGridItemDetailsBubble(targetBtn, itemId, itemIndex = -1) {
             });
         }
 
-        if (!isPathEllipsisBtn && !isNoteBtn && !isUrlBtn && !isLocationBtn && !isTagMoreBtn && !isDateMoreBtn && !bodyHtml.includes('search-result-creation-time-row') && item && item.type !== 'domain-group') {
+        if (searchUiState?.activeMode !== 'structure' && !isPathEllipsisBtn && !isNoteBtn && !isUrlBtn && !isLocationBtn && !isTagMoreBtn && !isDateMoreBtn && !bodyHtml.includes('search-result-creation-time-row') && item && item.type !== 'domain-group') {
             const targetId = String((item && (item.id || (item.rawItem && item.rawItem.id))) || safeItemId || '').trim();
             if (targetId && (item.source === 'permanent' || (item.rawItem && item.rawItem.source === 'permanent') || !item.source)) {
                 fetchPermanentBookmarkDateSingle(targetId, (ts) => {
@@ -16235,6 +16244,41 @@ async function buildCanvasSearchDbIncrementallyInMemory(options = {}) {
 
 let ensureIndexPromiseChain = Promise.resolve();
 
+// Derive dates from the same bookmark snapshot used by search. Keep these
+// separate from entity creation dates: moving or deleting content changes them.
+function buildCanvasCardContentDates(bookmarks) {
+    const summaries = new Map();
+    for (const item of bookmarks || []) {
+        if (!item || (item.source !== 'permanent' && item.source !== 'temporary')) continue;
+        if (item.source === 'permanent' && String(item.id) === '0' && !item.parentId) continue;
+        const owner = item.source === 'permanent' ? 'permanent' : `temp:${item.sectionId}`;
+        if (item.source === 'temporary' && !item.sectionId) continue;
+        const timestamp = Number(getBookmarkItemCreationTime(item).timestamp) || 0;
+        if (!(timestamp > 0)) continue;
+        const value = summaries.get(owner) || { oldest: timestamp, newest: timestamp };
+        value.oldest = Math.min(value.oldest, timestamp);
+        value.newest = Math.max(value.newest, timestamp);
+        summaries.set(owner, value);
+    }
+    return summaries;
+}
+
+function applyCanvasCardContentDates(db, force = false) {
+    const cached = db._cardContentDatesCache;
+    if (!force && cached && cached.bookmarks === db.bookmarkIndex && cached.cards === db.structureIndex &&
+        cached.count === db.bookmarkIndex.length && cached.cardCount === db.structureIndex.length && cached.signature === db.signature) return;
+    const summaries = buildCanvasCardContentDates(db.bookmarkIndex);
+    for (const item of db.structureIndex || []) {
+        if (!item) continue;
+        const key = item.type === 'permanent-section' ? 'permanent'
+            : item.type === 'temp-section' ? `temp:${item.id}` : '';
+        const dates = summaries.get(key);
+        item.contentOldestCreated = dates?.oldest || 0;
+        item.contentNewestCreated = dates?.newest || 0;
+    }
+    db._cardContentDatesCache = { bookmarks: db.bookmarkIndex, cards: db.structureIndex, count: db.bookmarkIndex.length, cardCount: db.structureIndex.length, signature: db.signature };
+}
+
 async function ensureIndexForModeLoaded(modeKey, options = {}) {
     const run = async () => {
         let waitedForReady = false;
@@ -16290,7 +16334,17 @@ async function ensureIndexForModeLoaded(modeKey, options = {}) {
         }
     };
 
-    ensureIndexPromiseChain = ensureIndexPromiseChain.then(run).catch(err => {
+    ensureIndexPromiseChain = ensureIndexPromiseChain.then(run).then(async () => {
+        if (modeKey !== 'structure') return;
+        // A card shard can be loaded alone. Load the matching bookmark shard
+        // without switching modes before deriving any content dates.
+        if (!canvasSearchLoadedModes.has('bookmark')) {
+            const loaded = await loadIndexForMode('bookmark', { liveSig: canvasSearchDb.signature });
+            if (!loaded) await buildCanvasSearchDbIncrementallyInMemory({ liveSig: canvasSearchDb.signature });
+        }
+        if (typeof ensurePermanentBookmarkDateCacheLoaded === 'function') await ensurePermanentBookmarkDateCacheLoaded();
+        applyCanvasCardContentDates(canvasSearchDb, true);
+    }).catch(err => {
         console.error('[Search] Error in ensureIndexForModeLoaded:', err);
     });
     return ensureIndexPromiseChain;
@@ -20659,6 +20713,9 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
     const { isTimeSearch, isClickSearch, isHistorySearch } = classifyAndApplyAutoSearchModeForQuery(trimmedQuery);
     if (window.CanvasSearchFilters) window.CanvasSearchFilters.begin(trimmedQuery, triggerSource);
     const db = buildCanvasSearchDb();
+    if (searchUiState.activeMode === 'structure' && typeof applyCanvasCardContentDates === 'function' && typeof canvasSearchLoadedModes !== 'undefined' && canvasSearchLoadedModes.has('bookmark')) {
+        applyCanvasCardContentDates(db);
+    }
     activeSearchRenderDb = db;
     if (!db.itemById) {
         renderSearchResultsPanel([], { view: 'canvas', query, emptyText: (i18n.searchNoResults && i18n.searchNoResults[currentLang]) || (currentLang === 'zh_CN' ? '无结果' : 'No results') });
@@ -21174,7 +21231,7 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
     });
 
     const MAX_RESULTS = 20;
-    const finalResults = scored.slice(0, MAX_RESULTS).map(x => x.item);
+    const finalResults = (searchUiState.areaSearchScope?.kind === 'anchor-viewport' ? scored : scored.slice(0, MAX_RESULTS)).map(x => x.item);
 
     // 渲染结果（使用画布专用渲染）
     searchUiState.bookmarkGroupModel = null;
@@ -21570,27 +21627,7 @@ function isDomainSearchItemMatched(domain, item, query, detailInput = null, note
         return noteMatchesBrowseDetail(item, noteDetail);
     }
 
-    const domainText = String(domain || '').trim().toLowerCase();
-    if (domainText.includes(q)) return true;
-
-    const titleText = String(item && item.__title || '').trim().toLowerCase();
-    if (titleText && titleText.includes(q)) return true;
-
-    const urlText = String(item && item.__url || '').trim().toLowerCase();
-    if (urlText && urlText.includes(q)) return true;
-
-    const pathText = String(item && item.__path || '').trim().toLowerCase();
-    if (pathText && pathText.includes(q)) return true;
-
-    if (q.startsWith('#') && doesCanvasBookmarkItemTagsMatchQuery(item, q)) {
-        return true;
-    }
-
-    if (isCanvasNoteSearchQuery(q) && doesCanvasBookmarkItemNoteMatchQuery(item, q)) {
-        return true;
-    }
-
-    return false;
+    return scoreCanvasSearchItem(item, q, { mode: 'bookmark' }) > -Infinity;
 }
 
 function resolveDomainSearchScope(scopeInput = null) {
@@ -24178,6 +24215,13 @@ function feedCanvasSearchTabulatorData(containerEl, displayResults, renderQuery,
     } else {
         initialCount = Math.min(totalCount, defaultChunkSize);
     }
+    // Card and description sorting lives in Tabulator, so an active sort must
+    // see every candidate again after conditions refresh the table.
+    if (searchUiState.activeMode !== 'bookmark' && canvasSearchTabulatorInstance &&
+        canvasSearchTabulatorActiveMode === getCanvasTabulatorActiveModeKey() &&
+        canvasSearchTabulatorInstance.getSorters?.().length) {
+        initialCount = totalCount;
+    }
 
     canvasSearchTabulatorPendingState = {
         totalResults,
@@ -24795,6 +24839,8 @@ function buildCanvasTabulatorData(results, query, options = {}) {
             url,
             dateAdded: creationInfo.timestamp,
             dateAddedText: creationInfo.text,
+            contentOldestCreated: Number(item.contentOldestCreated) || 0,
+            contentNewestCreated: Number(item.contentNewestCreated) || 0,
             lastVisitTime,
             lastVisitTimeText,
             activeTime,
@@ -26092,6 +26138,26 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
             });
         }
 
+        for (const [field, zhTitle, enTitle] of [
+            ['contentOldestCreated', '最早内容创建', 'Oldest content created'],
+            ['contentNewestCreated', '最新内容创建', 'Newest content created']
+        ]) {
+            cols.push({
+                title: isZh ? zhTitle : enTitle, field,
+                minWidth: 150, width: savedWidths[field] || 175,
+                resizable: true, headerSort: true, headerSortTristate: true,
+                sorter: (a, b, _aRow, _bRow, _col, dir) => {
+                    const left = Number(a) || 0, right = Number(b) || 0;
+                    if (!left && right) return dir === 'desc' ? -1 : 1;
+                    if (left && !right) return dir === 'desc' ? 1 : -1;
+                    return left - right;
+                },
+                formatter: cell => {
+                    const value = Number(cell.getValue()) || 0;
+                    return escapeHtml(value ? getBookmarkItemCreationTime({ dateAdded: value }).dateOnly : '-');
+                }
+            });
+        }
         cols.push(typeCol, buildCanvasSearchPinColumn(isZh));
         return applyTabulatorColumnOrder(cols, mode);
     }
@@ -27693,9 +27759,6 @@ function renderCanvasSearchResults(results, options = {}) {
         structureModeCounts = { cardCount, groupCount, anchorCount };
 
         let effectiveFilter = searchUiState.structureTypeFilter;
-        if (effectiveFilter === 'card' && cardCount === 0) effectiveFilter = null;
-        if (effectiveFilter === 'group' && groupCount === 0) effectiveFilter = null;
-        if (effectiveFilter === 'anchor' && anchorCount === 0) effectiveFilter = null;
         searchUiState.structureTypeFilter = effectiveFilter;
 
         if (effectiveFilter === 'card') {
@@ -27720,9 +27783,6 @@ function renderCanvasSearchResults(results, options = {}) {
         descriptionModeCounts = { sectionCount, cardCount, edgeCount };
 
         let effectiveFilter = searchUiState.descriptionTypeFilter;
-        if (effectiveFilter === 'section' && sectionCount === 0) effectiveFilter = null;
-        if (effectiveFilter === 'card' && cardCount === 0) effectiveFilter = null;
-        if (effectiveFilter === 'edge' && edgeCount === 0) effectiveFilter = null;
         searchUiState.descriptionTypeFilter = effectiveFilter;
 
         if (effectiveFilter === 'section') {
@@ -28652,9 +28712,9 @@ function renderCanvasSearchResults(results, options = {}) {
         const active = searchUiState.structureTypeFilter;
         const isAllActive = !active || active === 'all';
         const showAllBtn = totalCount > 0 || sourceResults.length === 0;
-        const showCardBtn = cardCount > 0 || sourceResults.length === 0;
-        const showGroupBtn = groupCount > 0 || sourceResults.length === 0;
-        const showAnchorBtn = anchorCount > 0 || sourceResults.length === 0;
+        const showCardBtn = cardCount > 0 || sourceResults.length === 0 || active === 'card';
+        const showGroupBtn = groupCount > 0 || sourceResults.length === 0 || active === 'group';
+        const showAnchorBtn = anchorCount > 0 || sourceResults.length === 0 || active === 'anchor';
 
         if (showAllBtn || showCardBtn || showGroupBtn || showAnchorBtn || sourceResults.length === 0) {
             const isZh = currentLang === 'zh_CN';
@@ -28723,9 +28783,9 @@ function renderCanvasSearchResults(results, options = {}) {
         const isAllActive = !active || active === 'all';
 
         const showAllBtn = totalCount > 0 || sourceResults.length === 0;
-        const showSectionBtn = sectionCount > 0 || sourceResults.length === 0;
-        const showCardBtn = cardCount > 0 || sourceResults.length === 0;
-        const showEdgeBtn = edgeCount > 0 || sourceResults.length === 0;
+        const showSectionBtn = sectionCount > 0 || sourceResults.length === 0 || active === 'section';
+        const showCardBtn = cardCount > 0 || sourceResults.length === 0 || active === 'card';
+        const showEdgeBtn = edgeCount > 0 || sourceResults.length === 0 || active === 'edge';
 
         if (showAllBtn || showSectionBtn || showCardBtn || showEdgeBtn || (fullscreenScope && othersCount > 0 && !showingOthers) || sourceResults.length === 0) {
             const isZh = currentLang === 'zh_CN';
@@ -29987,6 +30047,9 @@ function renderCanvasSearchResults(results, options = {}) {
         }
         if (item.isChild) extraClasses.push('bookmark-child');
         if (item.domainChild) extraClasses.push('domain-child');
+        if (isGridView && isStructureMode && (item.type === 'temp-section' || item.type === 'permanent-section')) {
+            descHtml += `<div class="canvas-bookmark-details-row"><button class="canvas-bookmark-details-toggle" type="button" data-item-id="${escapeHtml(String(item.id))}" aria-expanded="false" title="${isZh ? '展开信息' : 'Show info'}"><i class="fas fa-chevron-right"></i><span>${isZh ? '信息' : 'Info'}</span></button></div>`;
+        }
         if (!descHtml || !String(descHtml).trim()) {
             extraItemAttrs += ' data-single-line="true"';
         }

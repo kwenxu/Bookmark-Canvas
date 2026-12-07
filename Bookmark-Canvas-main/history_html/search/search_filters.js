@@ -1,12 +1,13 @@
 /* Search conditions are session-local. This module owns no bookmark/history data. */
 (function (global) {
     'use strict';
-    const defaults = () => ({ onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, sort: 'default', dir: 'desc' });
+    const defaults = () => ({ onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, contentOldest: { preset: 'all' }, contentNewest: { preset: 'all' }, sort: 'default', dir: 'desc' });
     const states = new Map();
     let context = null;
     let popover = null;
     let trigger = null;
     let drafts = new Map();
+    let scopeDraft = null;
     let revision = 0;
     let refreshTimer = null;
     let positionFrame = null;
@@ -33,7 +34,7 @@
     };
     const active = (key = mode()) => {
         const s = state(key);
-        return s.onlyPinned || (key === 'bookmark' && (s.created.preset !== 'all' || s.visited.preset !== 'all' || s.counted.preset !== 'all' || s.sort !== 'default'));
+        return s.onlyPinned || (key === 'structure' && (s.contentOldest.preset !== 'all' || s.contentNewest.preset !== 'all')) || (key === 'bookmark' && (s.created.preset !== 'all' || s.visited.preset !== 'all' || s.counted.preset !== 'all' || s.sort !== 'default'));
     };
     function parseDate(value) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return null;
@@ -65,7 +66,7 @@
         return { start: +start, end: +end };
     }
     const inRange = (value, bounds) => !bounds || (Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) >= bounds.start && Number(value) < bounds.end);
-    const signature = () => JSON.stringify([mode(), state(), ui().areaSearchScope && [ui().areaSearchScope.kind, ui().areaSearchScope.id, ui().areaSearchScope.copyId, ui().areaSearchScope.memberIds], context?.created, context?.visited, context?.counted, context?.browseRoot, revision]);
+    const signature = () => JSON.stringify([mode(), state(), ui().areaSearchScope && [ui().areaSearchScope.kind, ui().areaSearchScope.id, ui().areaSearchScope.copyId, ui().areaSearchScope.memberIds], context?.created, context?.visited, context?.counted, context?.contentOldest, context?.contentNewest, context?.browseRoot, revision]);
     function needsStats() {
         if (context?.browseRoot) return false;
         const s = state('bookmark');
@@ -163,7 +164,7 @@
                 (!tag?.active || (tag.kind === 'color' && !tag.showBookmarks))) ||
             (typeof isNoteBrowseRootQuery === 'function' && isNoteBrowseRootQuery(query) && !note?.active)
         );
-        context = { now, pins, scope, copies, browseRoot, created: range(s.created, now), visited: range(s.visited, now), counted: countRange(s.counted, now) };
+        context = { now, pins, scope, copies, browseRoot, created: range(s.created, now), visited: range(s.visited, now), counted: countRange(s.counted, now), contentOldest: range(s.contentOldest, now), contentNewest: range(s.contentNewest, now) };
         context.signature = signature();
         return context;
     }
@@ -202,6 +203,7 @@
                     const target = getCanvasSearchPinTarget(item);
                     if (!target || !isCanvasSearchTargetPinned(target.kind, target.id, true)) continue;
                 }
+                if (key === 'structure' && (!inRange(item.contentOldestCreated, ctx.contentOldest) || !inRange(item.contentNewestCreated, ctx.contentNewest))) continue;
             } else {
                 if (item.source === 'permanent') {
                     if (!copies.length) continue;
@@ -373,10 +375,14 @@
             if (s.visited.preset !== 'all') labels.push(['visited', `${t('最近访问', 'Last visited')}: ${timeLabel(s.visited)}`]);
             if (s.counted.preset !== 'all') labels.push(['counted', countLabel()]);
         }
+        if (mode() === 'structure') {
+            if (s.contentOldest.preset !== 'all') labels.push(['contentOldest', `${t('最早内容', 'Oldest content')}: ${timeLabel(s.contentOldest)}`]);
+            if (s.contentNewest.preset !== 'all') labels.push(['contentNewest', `${t('最新内容', 'Newest content')}: ${timeLabel(s.contentNewest)}`]);
+        }
         return labels;
     }
     function buttonHtml() {
-        const count = conditions().length;
+        const count = conditions().length + (ui().areaSearchScope ? 1 : 0);
         const label = t('筛选', 'Filter') + (count ? ` (${count})` : '');
         const expanded = String(!!popover && !popover.hidden);
         return `<button type="button" class="canvas-search-filter-btn${count ? ' active' : ''}" data-tooltip="${label}" aria-label="${label}" aria-haspopup="dialog" aria-expanded="${expanded}" aria-controls="canvasSearchFilterPopover"><i class="fas fa-filter" aria-hidden="true"></i></button>`;
@@ -387,12 +393,20 @@
         return `<div class="canvas-search-filter-chips">${labels.map(([key, label]) => `<button type="button" data-clear-search-filter="${key}" aria-label="${esc(t('移除', 'Remove') + ' ' + label)}">${esc(label)} <span aria-hidden="true">×</span></button>`).join('')}</div>`;
     }
     function syncButtons() {
-        document.querySelectorAll('.canvas-search-filter-btn').forEach(btn => btn.setAttribute('aria-expanded', String(!!popover && !popover.hidden)));
+        const count = conditions().length + (ui().areaSearchScope ? 1 : 0);
+        const label = t('筛选', 'Filter') + (count ? ` (${count})` : '');
+        document.querySelectorAll('.canvas-search-filter-btn').forEach(btn => {
+            btn.setAttribute('aria-expanded', String(!!popover && !popover.hidden));
+            btn.setAttribute('aria-label', label);
+            btn.setAttribute('data-tooltip', label);
+            btn.classList.toggle('active', count > 0);
+        });
     }
     function close(restore = false) {
         if (!popover || popover.hidden) return;
         popover.hidden = true;
         drafts.clear();
+        scopeDraft = null;
         syncButtons();
         if (restore) (document.querySelector('.canvas-search-filter-btn') || trigger)?.focus();
     }
@@ -474,16 +488,37 @@
                 <div class="canvas-search-filter-date-fields">${dateEditor(key, 'start', value.start, draft.start)}${dateEditor(key, 'end', value.end, draft.end)}</div>
                 <p id="filter-${key}-error" role="alert" class="canvas-search-filter-error"></p><div class="canvas-search-filter-date-actions"><button class="canvas-temp-custom-confirm-btn" type="submit">${t('应用', 'Apply')}</button><button class="canvas-export-op-btn" type="button" data-filter-action="cancel">${t('取消', 'Cancel')}</button></div></form>` : value.preset === 'custom' ? `<p class="canvas-search-filter-date-summary">${esc(timeLabel(value))}</p>` : ''}</fieldset>`;
         };
-        const bookmarkBody = mode() === 'bookmark' ? `${divider}${timeGroup('created', t('创建时间', 'Created'), 'calendar-plus')}${timeGroup('visited', t('最近访问', 'Last visited'), 'history')}${divider}${timeGroup('counted', t('访问次数', 'Visit count'), 'chart-bar')}` : '';
-        const helpTitle = mode() === 'bookmark' ? t('筛选说明', 'About filters') : t('时间能力说明', 'About future time filters');
+        const timeHeading = `<div class="canvas-search-filter-section-title">${t('时间', 'Time')}</div>`;
+        const bookmarkBody = mode() === 'bookmark' ? `${timeHeading}${timeGroup('created', t('创建时间', 'Created'), 'calendar-plus')}${timeGroup('visited', t('最近访问', 'Last visited'), 'history')}${timeGroup('counted', t('访问次数', 'Visit count'), 'chart-bar')}` : mode() === 'structure' ? `${timeHeading}${timeGroup('contentOldest', t('最早内容创建', 'Oldest content created'), 'calendar-plus')}${timeGroup('contentNewest', t('最新内容创建', 'Newest content created'), 'calendar-check')}` : '';
+        const directory = global.CanvasSidebarDirectory;
+        const anchorOptions = (slots, kind) => (Array.isArray(slots) ? slots : []).map((slot, index) => {
+            if (!slot) return '';
+            const fallback = kind === 'manual' ? t(`槽位 ${index + 1}`, `Slot ${index + 1}`) : t(`临时槽位 ${index + 1}`, `Temp slot ${index + 1}`);
+            const optionValue = `${kind}:${index}`;
+            return `<option value="${optionValue}" data-anchor-snapshot="${esc(JSON.stringify(slot))}">${esc(String(slot.name || '').trim() || fallback)}</option>`;
+        }).join('');
+        const manualOptions = anchorOptions(directory?.getManualAnchorSlots?.(), 'manual');
+        const tempOptions = anchorOptions(directory?.getTempAnchorSlots?.(), 'temp');
+        const currentScope = ui().areaSearchScope || (typeof getActiveFullscreenSearchScopeForFiltering === 'function' ? getActiveFullscreenSearchScopeForFiltering() : null);
+        const currentLabel = currentScope ? (currentScope.label || (currentScope.source === 'fullscreen' ? t('当前全屏卡片', 'Fullscreen card') : t('局部范围', 'Local area'))) : '';
+        const isViewport = currentScope?.id === 'current-viewport';
+        const hasAnchors = !!(manualOptions || tempOptions);
+        const selectedSpace = scopeDraft ? 'custom' : !currentScope ? 'all' : isViewport ? 'viewport' : 'custom';
+        const spatialBody = `<div class="canvas-search-filter-section-title" id="canvas-search-space-title">${t('空间', 'Space')}</div>
+            <div class="canvas-search-filter-presets canvas-search-filter-scope-presets" role="radiogroup" aria-labelledby="canvas-search-space-title">${[['all', t('全部', 'All')], ['viewport', t('当前视野', 'Current viewport')], ['custom', t('自定义', 'Custom')]].map(([id, label]) => {
+                const checked = selectedSpace === id;
+                return `<button type="button" role="radio" aria-checked="${checked}" tabindex="${checked ? '0' : '-1'}" class="canvas-temp-bubble-chip${checked ? ' active' : ''}" data-space-preset="${id}">${esc(label)}</button>`;
+            }).join('')}</div>
+            ${scopeDraft ? `<div class="canvas-search-filter-dates canvas-search-filter-scope-editor"><label for="canvas-search-filter-anchor">${t('锚点', 'Anchor')}</label><select id="canvas-search-filter-anchor" name="anchorScope" aria-describedby="canvas-search-scope-error"${hasAnchors ? '' : ' disabled'}><option value="">${hasAnchors ? t('选择锚点', 'Choose an anchor') : t('暂无锚点', 'No anchors')}</option>${manualOptions ? `<optgroup label="${t('手动锚点', 'Manual anchors')}">${manualOptions}</optgroup>` : ''}${tempOptions ? `<optgroup label="${t('临时锚点', 'Temporary anchors')}">${tempOptions}</optgroup>` : ''}</select></div>` : currentScope && !isViewport ? `<div class="canvas-search-filter-scope-status" role="status" title="${esc(currentLabel)}">${esc(currentLabel)}</div>` : ''}<p id="canvas-search-scope-error" class="canvas-search-filter-error" role="alert" data-scope-error></p>`;
+        const helpTitle = t('筛选说明', 'About filters');
         const helpText = mode() === 'bookmark'
-            ? t('三个时间条件叠加筛选；访问次数按账本日期逐日累加（含起止日），选择区间后仅保留该区间有访问的结果，累计不限制候选。排序请点击表头。累计包含已保存的旧记录；自定义可选择保留期内的日记录；更早记录请查看累计。', 'All three date conditions filter results together. Counts sum saved ledger days, including both selected dates. A count period keeps only results with visits in that period; Lifetime does not restrict candidates. Sort using column headers. Lifetime includes archived records. Custom dates use retained daily records; use Lifetime for older totals.')
+            ? t('空间、置顶和时间条件可组合使用。<br>表格视图中，<u>点击表头可排序</u>。', 'Space, pinned status, and time conditions can be combined.<br>In table view, <u>click a column header to sort</u>.')
             : mode() === 'structure'
-                ? t('当前支持仅置顶。后续计划利用书签索引提供内容中最早／最新书签的创建时间。这反映内容时间，不代表卡片本身的创建时间；卡片自身时间需后续真实追踪。', 'Pinned filtering is available now. Future content dates will use the oldest/newest bookmark dates from the index. These describe content, not card creation; actual card dates need future tracking.')
-                : t('当前支持仅置顶。后续计划追踪说明自身的创建与修改时间；能明确关联书签时，再评估内容时间。不会根据 ID、所在卡片或索引建立时间推测真实创建时间。', 'Pinned filtering is available now. Future tracking may provide description creation and modification dates. Content dates require explicit bookmark associations; IDs and indexing dates do not establish creation time.');
+                ? t('空间、置顶和时间条件可组合使用。<br>最早／最新内容时间取自卡片内书签和文件夹的创建时间，不代表卡片本身的创建时间。<br>表格视图中，<u>点击表头可排序</u>。', 'Space, pinned status, and time conditions can be combined.<br>Oldest and newest content dates come from bookmarks and folders in the card, not the card creation date.<br>In table view, <u>click a column header to sort</u>.')
+                : t('空间和置顶条件可组合使用。<br>表格视图中，<u>点击表头可排序</u>。', 'Space and pinned conditions can be combined.<br>In table view, <u>click a column header to sort</u>.');
         const modeLabel = mode() === 'bookmark' ? t('书签', 'Bookmarks') : mode() === 'structure' ? t('卡片', 'Cards') : t('说明', 'Descriptions');
         popover.innerHTML = `<header class="canvas-temp-bubble-header"><div class="canvas-temp-bubble-header-left"><span class="canvas-temp-bubble-icon">${icon('filter')}</span><span class="canvas-temp-bubble-title" id="canvas-search-filter-title">${modeLabel} · ${t('筛选', 'Filter')}</span><button type="button" class="canvas-temp-bubble-help-btn" data-filter-action="help" title="${helpTitle}" aria-label="${helpTitle}" aria-expanded="false" aria-controls="canvas-search-time-help">${icon('question-circle')}</button></div><div class="canvas-temp-bubble-header-right"><button type="button" class="canvas-search-filter-reset" data-filter-action="reset" title="${t('重置当前模式筛选', 'Reset this mode')}">${t('重置', 'Reset')}</button><button type="button" class="canvas-temp-bubble-close-btn" data-filter-action="close" aria-label="${t('关闭', 'Close')}" title="${t('关闭 (Esc)', 'Close (Esc)')}">${icon('times')}</button></div></header>${divider}
-            <div class="canvas-search-filter-body"><p id="canvas-search-time-help" hidden>${helpText}</p><search aria-labelledby="canvas-search-filter-title"><div class="canvas-temp-bubble-action-row"><span class="canvas-search-filter-row-label">${icon('thumbtack')} ${t('置顶', 'Pinned')}</span><label class="canvas-temp-bubble-chip canvas-search-filter-choice canvas-search-filter-pin${s.onlyPinned ? ' active' : ''}"><input type="checkbox" name="onlyPinned"${s.onlyPinned ? ' checked' : ''}><span>${icon('check')} ${t('仅置顶', 'Pinned only')}</span></label></div>${bookmarkBody}</search></div>`;
+            <div class="canvas-search-filter-body"><p id="canvas-search-time-help" hidden>${helpText}</p><search aria-labelledby="canvas-search-filter-title">${spatialBody}<div class="canvas-temp-bubble-action-row"><span class="canvas-search-filter-row-label">${icon('thumbtack')} ${t('置顶', 'Pinned')}</span><label class="canvas-temp-bubble-chip canvas-search-filter-choice canvas-search-filter-pin${s.onlyPinned ? ' active' : ''}"><input type="checkbox" name="onlyPinned"${s.onlyPinned ? ' checked' : ''}><span>${icon('check')} ${t('仅置顶', 'Pinned only')}</span></label></div>${bookmarkBody}</search></div>`;
         position();
     }
     function open(button) {
@@ -492,6 +527,7 @@
         if (typeof hideSearchExportConfigPopover === 'function') hideSearchExportConfigPopover();
         trigger = button;
         drafts.clear();
+        scopeDraft = null;
         if (!popover) {
             popover = document.createElement('section');
             popover.id = 'canvasSearchFilterPopover';
@@ -511,6 +547,10 @@
                 const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
                 const next = radios[(radios.indexOf(radio) + step + radios.length) % radios.length];
                 if (!next) return;
+                if (next.dataset.spacePreset) {
+                    chooseSpacePreset(next.dataset.spacePreset, false);
+                    return;
+                }
                 const key = next.dataset.timeKey, preset = next.dataset.preset;
                 if (preset === 'custom') {
                     ensureDraft(key);
@@ -538,6 +578,27 @@
     function onChange(event) {
         const input = event.target;
         const s = state();
+        if (input.name === 'anchorScope') {
+            if (!input.value) return;
+            const { kind, index, slot } = getAnchorSelection(input.value);
+            const directory = global.CanvasSidebarDirectory;
+            const unchanged = slot && input.selectedOptions[0]?.dataset.anchorSnapshot === JSON.stringify(slot);
+            const scope = unchanged && directory?.buildAnchorViewportSearchScope?.(slot, index, kind === 'temp');
+            if (!scope || !directory?.activateViewportSearchScope) {
+                renderPopover();
+                popover.querySelector('[data-scope-error]').textContent = t('该锚点已变化或不可用，请重新选择。', 'This anchor changed or is unavailable. Choose again.');
+                const updated = popover.querySelector('[name="anchorScope"]');
+                updated?.setAttribute('aria-invalid', 'true');
+                (updated?.disabled ? popover.querySelector('[data-space-preset="custom"]') : updated)?.focus();
+                return;
+            }
+            directory.activateViewportSearchScope(scope, { silent: true });
+            scopeDraft = null;
+            renderPopover();
+            syncButtons();
+            popover.querySelector('[data-space-preset="custom"]')?.focus();
+            return;
+        }
         if (input.name !== 'onlyPinned') return;
         if (input.name === 'onlyPinned') s.onlyPinned = input.checked;
         else s[input.name] = input.value;
@@ -545,9 +606,40 @@
         renderPopover();
         popover.querySelector(`[name="${input.name}"]${input.type === 'radio' ? ':checked' : ''}`)?.focus();
     }
+    function getAnchorSelection(value) {
+        const match = /^(manual|temp):(\d+)$/.exec(value || '');
+        if (!match) return {};
+        const kind = match[1], index = Number(match[2]);
+        const directory = global.CanvasSidebarDirectory;
+        const slots = kind === 'manual' ? directory?.getManualAnchorSlots?.() : directory?.getTempAnchorSlots?.();
+        return { kind, index, slot: slots?.[index] };
+    }
+    function chooseSpacePreset(preset, focusEditor = true) {
+        if (preset === 'custom') {
+            scopeDraft = scopeDraft || {};
+        } else if (preset === 'viewport') {
+            const directory = global.CanvasSidebarDirectory;
+            const scope = directory?.buildCurrentViewportSearchScope?.();
+            if (!scope || !directory?.activateViewportSearchScope) {
+                popover.querySelector('[data-scope-error]').textContent = t('当前画布视野不可用，请先打开画布。', 'Canvas viewport unavailable. Open the canvas first.');
+                return;
+            }
+            directory.activateViewportSearchScope(scope, { silent: true });
+            scopeDraft = null;
+        } else if (preset === 'all') {
+            const fullscreenScope = typeof getActiveFullscreenSearchScopeForFiltering === 'function' ? getActiveFullscreenSearchScopeForFiltering() : null;
+            if ((ui().areaSearchScope || fullscreenScope) && typeof global.exitAreaSearch === 'function') global.exitAreaSearch();
+            scopeDraft = null;
+        } else return;
+        renderPopover();
+        syncButtons();
+        if (preset === 'custom' && focusEditor) (popover.querySelector('[name="anchorScope"]:not(:disabled)') || popover.querySelector('[data-space-preset="custom"]'))?.focus();
+        else popover.querySelector(`[data-space-preset="${preset}"]`)?.focus();
+    }
     function onPopoverClick(event) {
         const button = event.target.closest('button');
         if (!button) return;
+        if (button.dataset.spacePreset) { chooseSpacePreset(button.dataset.spacePreset); return; }
         if (button.dataset.preset) {
             const key = button.dataset.timeKey;
             if (button.dataset.preset === 'custom') { ensureDraft(key); renderPopover(); popover.querySelector(`[data-time-form="${key}"] [data-date-name="start"] [data-date-part="month"]`)?.focus(); return; }
@@ -565,7 +657,7 @@
             renderPopover();
             if (key) popover.querySelector(`[data-time-key="${key}"][data-preset="custom"]`)?.focus();
         }
-        if (action === 'reset') { Object.assign(state(), { onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' } }); drafts.clear(); changed(); renderPopover(); popover.querySelector('[data-filter-action="reset"]')?.focus(); }
+        if (action === 'reset') { Object.assign(state(), { onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, contentOldest: { preset: 'all' }, contentNewest: { preset: 'all' } }); drafts.clear(); scopeDraft = null; changed(); renderPopover(); popover.querySelector('[data-filter-action="reset"]')?.focus(); }
         if (action === 'help') {
             const help = popover.querySelector('#canvas-search-time-help');
             help.hidden = !help.hidden;
@@ -667,7 +759,7 @@
     }, true);
     document.addEventListener('keydown', event => {
         if (event.key === 'Tab' && popover && !popover.hidden && popover.contains(document.activeElement)) {
-            const focusables = Array.from(popover.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"])')).filter(el => !el.closest('[hidden]'));
+            const focusables = Array.from(popover.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"]), select:not([disabled])')).filter(el => !el.closest('[hidden]'));
             if (focusables.length) {
                 const first = focusables[0], last = focusables[focusables.length - 1];
                 if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); return; }

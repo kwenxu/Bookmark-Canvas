@@ -45,6 +45,290 @@ function harness() {
 const item = (id, dateAdded, extra = {}) => ({ id, dateAdded, source: 'temporary', sectionId: 'pinned', type: 'bookmark-item', nodeType: 'bookmark', title: id, url: `https://${id}.example/`, ...extra });
 const ids = items => Array.from(items, x => x.id);
 
+test('domain matching uses the same AND semantics for tag, note and ordinary tokens as bookmark search', () => {
+  const h = harness();
+  try {
+    Object.assign(h.context, {
+      isCanvasTimeSearchQuery: () => false, isCanvasClickSearchQuery: () => false,
+      isCanvasHistorySearchQuery: () => false,
+      isCanvasNoteSearchQuery: q => q.startsWith('*'),
+      doesCanvasBookmarkItemTagsMatchQuery: (entry, q) => (entry.tags || []).includes(q.slice(1)),
+      doesCanvasBookmarkItemNoteMatchQuery: (entry, q) => (entry.note || '').includes(q.slice(1)),
+      getCanvasBookmarkNoteSearchState: entry => ({ note: entry.note || '', lower: entry.note || '' }),
+      getCanvasBookmarkTagSearchState: entry => ({ tags: entry.tags || [] }),
+    });
+    h.load(['createCanvasSearchQueryContext', 'getCanvasSearchQueryContext', 'scoreCanvasSearchItem', 'isDomainSearchItemMatched']);
+    const both = item('both', 0, { title: 'plain', __title: 'plain', tags: ['work'], note: 'meeting' });
+    const titleOnly = item('title', 0, { title: '#work', __title: '#work', tags: [], note: '' });
+    assert.equal(h.context.isDomainSearchItemMatched('example.com', both, '#work *meeting'), true);
+    assert.equal(h.context.isDomainSearchItemMatched('example.com', both, '#work *missing'), false);
+    assert.equal(h.context.isDomainSearchItemMatched('example.com', titleOnly, '#work'), false);
+    assert.equal(h.context.isDomainSearchItemMatched('example.com', both, 'both #work'), true);
+  } finally { h.close(); }
+});
+
+test('empty selected card and description categories stay selected instead of showing other types', () => {
+  const start = source.indexOf('    if (isStructureMode) {\n        const cardCount = sourceResults.filter');
+  const end = source.indexOf('\n    const renderQuery = String(options.query', start);
+  assert.ok(start >= 0 && end > start);
+  const selection = source.slice(start, end);
+  for (const mode of ['structure', 'description']) {
+    for (const view of ['grid', 'table']) {
+      const ctx = vm.createContext({
+        isStructureMode: mode === 'structure', isDescriptionMode: mode === 'description',
+        structureModeCounts: null, descriptionModeCounts: null,
+        sourceResults: [{ type: 'temp-section', id: 'card' }], displayResults: [],
+        searchUiState: { viewMode: view, structureTypeFilter: 'group', descriptionTypeFilter: 'edge' },
+      });
+      vm.runInContext(selection, ctx);
+      assert.equal(ctx.displayResults.length, 0, `${mode} ${view}`);
+      assert.equal(mode === 'structure' ? ctx.searchUiState.structureTypeFilter : ctx.searchUiState.descriptionTypeFilter,
+        mode === 'structure' ? 'group' : 'edge');
+    }
+  }
+});
+
+test('card content dates aggregate nested indexed bookmarks and folders independently for each owner', () => {
+  const h = harness();
+  try {
+    h.context.getBookmarkItemCreationTime = row => ({ timestamp: Number(row.dateAdded) || (row.id === 'tempId_20261201_hash_abcde' ? +new Date(2026, 11, 1) : 0) });
+    h.load(['buildCanvasCardContentDates', 'applyCanvasCardContentDates']);
+    const older = +new Date(2025, 0, 1), newer = +new Date(2026, 11, 5);
+    const db = {
+      bookmarkIndex: [
+        item('a', older, { sectionId: 'first' }),
+        item('folder', newer, { sectionId: 'first', nodeType: 'folder', url: '' }),
+        item('tempId_20261201_hash_abcde', 0, { sectionId: 'second' }),
+        item('missing', 0, { sectionId: 'second' }),
+        item('permanent', older, { source: 'permanent' }),
+      ],
+      structureIndex: [{ id: 'first', type: 'temp-section' }, { id: 'second', type: 'temp-section' },
+        { id: 'empty', type: 'temp-section' }, { id: 'main', type: 'permanent-section' },
+        { id: 'copy', type: 'permanent-section' }, { id: 'group', type: 'group' }]
+    };
+    h.context.applyCanvasCardContentDates(db);
+    assert.equal(db.structureIndex[0].contentOldestCreated, older);
+    assert.equal(db.structureIndex[0].contentNewestCreated, newer);
+    assert.equal(db.structureIndex[1].contentOldestCreated, +new Date(2026, 11, 1));
+    assert.equal(db.structureIndex[2].contentOldestCreated, 0);
+    assert.equal(db.structureIndex[3].contentNewestCreated, older);
+    assert.equal(db.structureIndex[4].contentNewestCreated, older);
+    assert.equal(db.structureIndex[5].contentOldestCreated, 0);
+    db.bookmarkIndex.splice(1, 1);
+    h.context.applyCanvasCardContentDates(db);
+    assert.equal(db.structureIndex[0].contentNewestCreated, older, 'deleting the newest item recomputes the maximum');
+  } finally { h.close(); }
+});
+
+test('card content date filters combine and exclude unknowns without affecting description mode', () => {
+  const h = harness();
+  try {
+    h.ui.activeMode = 'structure';
+    const d = day => +new Date(2026, 11, day, 12);
+    const cards = [
+      { id: 'match', type: 'temp-section', contentOldestCreated: d(1), contentNewestCreated: d(5) },
+      { id: 'old', type: 'temp-section', contentOldestCreated: d(1), contentNewestCreated: d(2) },
+      { id: 'empty', type: 'temp-section', contentOldestCreated: 0, contentNewestCreated: 0 },
+      { id: 'group', type: 'group' },
+    ];
+    const s = h.api.state();
+    s.contentOldest = { preset: 'custom', start: '2026-12-01', end: '2026-12-01' };
+    s.contentNewest = { preset: 'custom', start: '2026-12-04', end: '2026-12-05' };
+    h.api.begin('', 'filter');
+    assert.equal(h.api.active(), true);
+    assert.deepEqual(ids(h.api.filterIndex(cards)), ['match']);
+    assert.match(h.api.chipsHtml(), /最早内容/);
+    h.ui.activeMode = 'description';
+    h.api.begin('', 'filter');
+    assert.equal(h.api.active(), false);
+    assert.deepEqual(ids(h.api.filterIndex(cards)), ids(cards));
+    h.ui.activeMode = 'structure';
+    assert.equal(h.api.state().contentNewest.preset, 'custom');
+  } finally { h.close(); }
+});
+
+test('card mode loads its bookmark shard before calculating content dates', async () => {
+  const h = harness();
+  try {
+    const card = { id: 'first', type: 'temp-section' };
+    const bookmark = item('entry', 1234, { sectionId: 'first' });
+    const loaded = new Set(['structure']);
+    const db = { signature: 'current', structureIndex: [card], bookmarkIndex: [], descriptionIndex: [] };
+    const requested = [];
+    Object.assign(h.context, {
+      canvasSearchDb: db, canvasSearchLoadedModes: loaded,
+      SearchIndexManager: { isDirty: false, refreshDirtyStateFromStorage: async () => {} },
+      isCanvasSearchStateReady: () => true,
+      getCanvasSearchSignature: () => 'current',
+      getBookmarkItemCreationTime: row => ({ timestamp: Number(row.dateAdded) || 0 }),
+      ensurePermanentBookmarkDateCacheLoaded: async () => {},
+      loadIndexForMode: async mode => { requested.push(mode); db.bookmarkIndex = [bookmark]; loaded.add('bookmark'); return db; },
+    });
+    vm.runInContext(`let ensureIndexPromiseChain = Promise.resolve();\n${['buildCanvasCardContentDates', 'applyCanvasCardContentDates', 'ensureIndexForModeLoaded'].map(extract).join('\n')}`, h.context);
+    await h.context.ensureIndexForModeLoaded('structure');
+    assert.deepEqual(requested, ['bookmark']);
+    assert.equal(card.contentOldestCreated, 1234);
+    db.bookmarkIndex.push(item('new', 5678, { sectionId: 'first' }));
+    await h.context.ensureIndexForModeLoaded('structure');
+    assert.equal(card.contentNewestCreated, 5678);
+    assert.deepEqual(requested, ['bookmark']);
+  } finally { h.close(); }
+});
+
+test('card information displays content dates and leaves unsupported card types alone', () => {
+  const h = harness();
+  try {
+    h.context.getBookmarkItemCreationTime = row => ({ dateOnly: `date-${row.dateAdded}` });
+    h.load(['renderCanvasCardContentDatesHtml']);
+    const html = h.context.renderCanvasCardContentDatesHtml({ type: 'temp-section', contentOldestCreated: 10, contentNewestCreated: 20 }, true);
+    assert.match(html, /最早内容创建: date-10/);
+    assert.match(html, /最新内容创建: date-20/);
+    assert.match(h.context.renderCanvasCardContentDatesHtml({ type: 'permanent-section' }, true), /暂无数据/);
+    assert.equal(h.context.renderCanvasCardContentDatesHtml({ type: 'group' }, true), '');
+  } finally { h.close(); }
+});
+
+test('card filter UI applies, clears and resets each content date condition', () => {
+  const h = harness();
+  try {
+    h.ui.activeMode = 'structure';
+    const doc = h.window.document;
+    doc.getElementById('panel').innerHTML = h.api.buttonHtml();
+    doc.querySelector('.canvas-search-filter-btn').click();
+    doc.querySelector('[data-time-key="contentOldest"][data-preset="7"]').click();
+    doc.querySelector('[data-time-key="contentNewest"][data-preset="30"]').click();
+    assert.equal(h.api.state().contentOldest.preset, '7');
+    assert.equal(h.api.state().contentNewest.preset, '30');
+    assert.match(h.api.chipsHtml(), /最早内容/);
+    assert.match(h.api.chipsHtml(), /最新内容/);
+    doc.querySelector('[data-filter-action="reset"]').click();
+    assert.equal(h.api.active(), false);
+    assert.equal(h.api.state().contentOldest.preset, 'all');
+    assert.equal(h.api.state().contentNewest.preset, 'all');
+  } finally { h.close(); }
+});
+
+test('all search modes expose spatial scope before pinned and preserve other filters', () => {
+  const h = harness();
+  try {
+    const doc = h.window.document;
+    const manual = [{ name: '<Work>', x: 1 }];
+    const temp = [{ name: 'Recent', x: 2 }];
+    const applied = [];
+    h.window.CanvasSidebarDirectory = {
+      getManualAnchorSlots: () => manual, getTempAnchorSlots: () => temp,
+      buildCurrentViewportSearchScope: () => ({ kind: 'anchor-viewport', id: 'current-viewport', label: '当前视野', memberIds: [] }),
+      buildAnchorViewportSearchScope: (slot, index, isTemp) => ({ kind: 'anchor-viewport', id: `${isTemp ? 'temp' : 'manual'}:${index}`, label: slot.name, memberIds: [] }),
+      activateViewportSearchScope: scope => { applied.push(scope); h.ui.areaSearchScope = scope; },
+    };
+    h.window.exitAreaSearch = () => { h.ui.areaSearchScope = null; };
+    for (const mode of ['bookmark', 'structure', 'description']) {
+      h.ui.activeMode = mode;
+      h.ui.areaSearchScope = null;
+      h.api.state().onlyPinned = true;
+      const panel = doc.getElementById('panel');
+      panel.innerHTML = h.api.buttonHtml();
+      panel.querySelector('button').click();
+      const pop = doc.getElementById('canvasSearchFilterPopover');
+      assert.match(pop.textContent, /空间/);
+      const viewportButton = pop.querySelector('[data-space-preset="viewport"]');
+      const pinInput = pop.querySelector('[name="onlyPinned"]');
+      assert.ok(viewportButton.compareDocumentPosition(pinInput) & h.window.Node.DOCUMENT_POSITION_FOLLOWING);
+      assert.equal(pop.querySelector('[data-space-preset="all"]').getAttribute('aria-checked'), 'true');
+      assert.equal(pop.querySelector('[name="anchorScope"]'), null);
+      pop.querySelector('[data-space-preset="viewport"]').click();
+      assert.equal(h.ui.areaSearchScope.id, 'current-viewport');
+      assert.equal(pop.querySelector('[data-space-preset="viewport"]').getAttribute('aria-checked'), 'true');
+      assert.equal(h.api.state().onlyPinned, true);
+      pop.querySelector('[data-space-preset="custom"]').click();
+      assert.equal(pop.querySelector('[name="anchorScope"] option[value="manual:0"]').textContent, '<Work>');
+      assert.equal(pop.querySelector('[name="anchorScope"] option img'), null);
+      assert.equal(pop.querySelector('.canvas-search-filter-scope-editor button'), null);
+      const select = pop.querySelector('[name="anchorScope"]');
+      select.value = 'temp:0';
+      select.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+      assert.equal(h.ui.areaSearchScope.id, 'temp:0');
+      assert.match(pop.querySelector('[role="status"]').textContent, /Recent/);
+      assert.equal(doc.activeElement, pop.querySelector('[data-space-preset="custom"]'));
+      pop.querySelector('[data-space-preset="all"]').click();
+      assert.equal(h.ui.areaSearchScope, null);
+      assert.equal(h.api.state().onlyPinned, true);
+      assert.equal(pop.querySelector('[data-space-preset="all"]').getAttribute('aria-checked'), 'true');
+      assert.equal(doc.activeElement, pop.querySelector('[data-space-preset="all"]'));
+      h.api.close();
+    }
+    assert.equal(applied.length, 6);
+  } finally { h.close(); }
+});
+
+test('unavailable current viewport leaves the prior scope and conditions intact', () => {
+  const h = harness();
+  try {
+    h.window.CanvasSidebarDirectory = { buildCurrentViewportSearchScope: () => null };
+    h.ui.areaSearchScope = { id: 'previous', label: 'Existing' };
+    h.api.state().onlyPinned = true;
+    const panel = h.window.document.getElementById('panel');
+    panel.innerHTML = h.api.buttonHtml();
+    panel.querySelector('button').click();
+    h.window.document.querySelector('[data-space-preset="viewport"]').click();
+    assert.equal(h.ui.areaSearchScope.id, 'previous');
+    assert.equal(h.api.state().onlyPinned, true);
+    assert.match(h.window.document.querySelector('[data-scope-error]').textContent, /不可用/);
+  } finally { h.close(); }
+});
+
+test('custom space validates changed anchors and lets the user choose again', () => {
+  const h = harness();
+  try {
+    const doc = h.window.document;
+    const slots = [{ name: 'Original', x: 1 }];
+    h.window.CanvasSidebarDirectory = {
+      getManualAnchorSlots: () => slots,
+      buildAnchorViewportSearchScope: slot => ({ id: slot.name, label: slot.name }),
+      activateViewportSearchScope: scope => { h.ui.areaSearchScope = scope; },
+    };
+    h.ui.areaSearchScope = { id: 'previous', label: 'Previous' };
+    const panel = doc.getElementById('panel');
+    panel.innerHTML = h.api.buttonHtml();
+    panel.querySelector('button').click();
+    const pop = doc.getElementById('canvasSearchFilterPopover');
+    pop.querySelector('[data-space-preset="custom"]').click();
+    assert.equal(doc.activeElement, pop.querySelector('[name="anchorScope"]'));
+    const select = pop.querySelector('[name="anchorScope"]');
+    select.value = 'manual:0';
+    slots[0] = { name: 'Changed', x: 2 };
+    select.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    assert.match(pop.querySelector('[data-scope-error]').textContent, /变化/);
+    assert.equal(h.ui.areaSearchScope.id, 'previous');
+    const updated = pop.querySelector('[name="anchorScope"]');
+    assert.equal(doc.activeElement, updated);
+    updated.value = 'manual:0';
+    updated.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    assert.equal(h.ui.areaSearchScope.id, 'Changed');
+    assert.equal(pop.querySelector('[data-space-preset="custom"]').getAttribute('aria-checked'), 'true');
+    assert.equal(pop.querySelector('[name="anchorScope"]'), null);
+  } finally { h.close(); }
+});
+
+test('space presets support arrow keys and show an empty anchor state', () => {
+  const h = harness();
+  try {
+    const doc = h.window.document;
+    const panel = doc.getElementById('panel');
+    panel.innerHTML = h.api.buttonHtml();
+    panel.querySelector('button').click();
+    const pop = doc.getElementById('canvasSearchFilterPopover');
+    const all = pop.querySelector('[data-space-preset="all"]');
+    all.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    assert.equal(pop.querySelector('[data-space-preset="custom"]').getAttribute('aria-checked'), 'true');
+    assert.equal(doc.activeElement, pop.querySelector('[data-space-preset="custom"]'));
+    assert.equal(pop.querySelector('[name="anchorScope"]').disabled, true);
+    assert.match(pop.querySelector('[name="anchorScope"]').textContent, /暂无锚点/);
+    pop.querySelector('[data-space-preset="all"]').click();
+    assert.equal(pop.querySelector('[data-space-preset="all"]').getAttribute('aria-checked'), 'true');
+  } finally { h.close(); }
+});
+
 function sortingHarness() {
   const h = harness();
   Object.assign(h.context, {
@@ -312,6 +596,55 @@ test('real search entry filters before its 20-item limit and supports blank-quer
     h.api.state().onlyPinned = false;
     search();
     assert.equal(h.ui.hidden, true);
+  } finally { h.close(); }
+});
+
+test('viewport-scoped card and description searches return all matching items beyond 20', () => {
+  const h = harness();
+  try {
+    const data = Array.from({ length: 35 }, (_, index) => ({ id: `item-${index}`, title: `Item ${index}`, type: 'temp-section', __description: 'description' }));
+    const search = prepareSearchPipeline(h, data);
+    h.load(['isItemInAreaSearchScope']);
+    const scope = { kind: 'anchor-viewport', id: 'manual:0', memberIds: data.map(x => x.id), memberIdSet: new Set(data.map(x => x.id)) };
+    h.ui.areaSearchScope = scope;
+    for (const mode of ['structure', 'description']) {
+      h.ui.activeMode = mode;
+      search();
+      assert.equal(h.ui.resultAll.length, 35, mode);
+      scope.memberIds = [];
+      scope.memberIdSet = new Set();
+      search();
+      assert.equal(h.ui.resultAll.length, 0, `${mode} empty viewport`);
+      scope.memberIds = data.map(x => x.id);
+      scope.memberIdSet = new Set(scope.memberIds);
+    }
+  } finally { h.close(); }
+});
+
+test('viewport scope intersects pinned and card content time without affecting other modes', () => {
+  const h = harness();
+  try {
+    const d = +new Date(2026, 11, 5, 12);
+    const data = [
+      { id: 'pinned', title: 'Pinned', type: 'temp-section', __description: 'desc', contentOldestCreated: d, contentNewestCreated: d },
+      { id: 'inside', title: 'Inside', type: 'temp-section', __description: 'desc', contentOldestCreated: d, contentNewestCreated: d },
+      { id: 'outside', title: 'Outside', type: 'temp-section', __description: 'desc', contentOldestCreated: d, contentNewestCreated: d },
+    ];
+    const search = prepareSearchPipeline(h, data);
+    h.load(['isItemInAreaSearchScope']);
+    h.ui.areaSearchScope = { kind: 'anchor-viewport', memberIds: ['pinned', 'inside'], memberIdSet: new Set(['pinned', 'inside']) };
+    h.ui.activeMode = 'structure';
+    h.api.state().onlyPinned = true;
+    h.api.state().contentNewest = { preset: 'custom', start: '2026-12-05', end: '2026-12-05' };
+    search();
+    assert.deepEqual(ids(h.ui.resultAll), ['pinned']);
+    h.api.state().contentNewest = { preset: 'custom', start: '2026-12-06', end: '2026-12-06' };
+    search();
+    assert.equal(h.ui.resultAll.length, 0);
+    h.ui.activeMode = 'description';
+    h.api.state().onlyPinned = true;
+    search();
+    assert.deepEqual(ids(h.ui.resultAll), ['pinned']);
   } finally { h.close(); }
 });
 
@@ -605,7 +938,7 @@ test('count window custom dates apply independently and removed visit status can
     assert.equal(h.api.state().counted.preset, 'custom');
     assert.equal(h.api.state().visited.preset, 'all');
     assert.match(h.api.countLabel(), /2026-12-01/);
-    assert.equal(doc.querySelectorAll('.canvas-search-filter-presets').length, 3);
+    assert.equal(doc.querySelectorAll('.canvas-search-filter-time .canvas-search-filter-presets').length, 3);
   } finally { h.close(); }
 });
 

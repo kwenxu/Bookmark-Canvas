@@ -43,6 +43,7 @@ function createHarness() {
     getActiveTagBrowseDetailForQuery: () => null,
     getActiveNoteBrowseDetailForQuery: () => null,
     isCanvasNoteSearchQuery: () => false,
+    scoreCanvasSearchItem: (item, query) => String(item.__title || '').includes(query) ? 1 : -Infinity,
     getCanvasBookmarkTagsForSearchCached: () => [],
     getCanvasBookmarkNoteForSearchCached: () => '',
     getCanvasBookmarkNoteMetaForSearchCached: () => ({ color: 'orange' }),
@@ -159,6 +160,49 @@ test('anchor search refreshes members against the original rectangle after cards
   } finally {
     harness.close();
   }
+});
+
+test('current viewport uses actual pan, zoom and workspace dimensions and freezes the selected rectangle', () => {
+  const h = createHarness();
+  try {
+    const doc = h.context.window.document;
+    const workspace = doc.createElement('div');
+    workspace.id = 'canvasWorkspace';
+    workspace.getBoundingClientRect = () => ({ width: 400, height: 200 });
+    doc.body.appendChild(workspace);
+    Object.assign(h.state, { zoom: 2, panOffsetX: -200, panOffsetY: -100 });
+    h.state.tempSections.push(section('inside', 'inside', 120), section('outside', 'outside', 500));
+    const scope = h.context.window.CanvasSidebarDirectory.buildCurrentViewportSearchScope();
+    assert.deepEqual(JSON.parse(JSON.stringify(scope.rectSnapshot)), { x: 100, y: 50, w: 200, h: 100, viewW: 400, viewH: 200, zoom: 2 });
+    assert.ok(scope.memberIds.includes('inside'));
+    assert.equal(scope.memberIds.includes('outside'), false);
+    h.enter(scope);
+    h.state.panOffsetX = -1000;
+    h.search('');
+    assert.equal(h.scope().rectSnapshot.x, 100);
+    h.state.tempSections[0].x = 500;
+    h.search('');
+    assert.equal(h.scope().memberIdSet.has('inside'), false);
+    workspace.remove();
+    assert.equal(h.context.window.CanvasSidebarDirectory.buildCurrentViewportSearchScope(), null);
+  } finally { h.close(); }
+});
+
+test('saved anchor search uses its own viewport and keeps empty scopes empty', () => {
+  const h = createHarness();
+  try {
+    h.state.tempSections.push(section('inside', 'inside', 0), section('outside', 'outside', 500));
+    const directory = h.context.window.CanvasSidebarDirectory;
+    const scope = directory.buildAnchorViewportSearchScope({ name: 'Saved', x: 100, y: 100, zoom: 1, viewW: 200, viewH: 200, coordType: 'world' }, 2, false);
+    assert.equal(scope.label, '锚点：Saved');
+    assert.equal(scope.id, 'manual:2');
+    assert.deepEqual(Array.from(scope.memberIds), ['inside']);
+    h.enter(scope);
+    h.state.tempSections = [];
+    h.search('');
+    assert.equal(h.scope().memberIds.length, 0);
+    assert.equal(h.context.isItemInAreaSearchScope({ type: 'temp-section', id: 'outside' }, h.scope()), false);
+  } finally { h.close(); }
 });
 
 test('scope refresh rebuilds permanent membership flags and never widens an empty member scope', () => {

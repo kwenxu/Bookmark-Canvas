@@ -57,6 +57,22 @@ function harness() {
   return { context, calls, instance, container, close: () => dom.window.close() };
 }
 
+test('card and description table refresh keeps every candidate in an active sort', () => {
+  const h = harness();
+  try {
+    const rows = Array.from({ length: 60 }, (_, i) => ({ id: String(i), title: `Row ${i}`, type: 'temp-section' }));
+    h.instance.getSorters = () => [{ field: 'title', dir: 'desc' }];
+    for (const mode of ['structure', 'description']) {
+      h.context.searchUiState.activeMode = mode;
+      h.context.searchUiState.resultVisibleCount = 0;
+      h.context.canvasSearchTabulatorActiveMode = mode;
+      h.instance.options.layout = h.context.getCanvasTabulatorLayoutMode(mode);
+      h.context.feedCanvasSearchTabulatorData(h.container, rows, '', true);
+      assert.equal(h.calls.data.at(-1).length, 60, mode);
+    }
+  } finally { h.close(); }
+});
+
 test('description content columns never appear in card mode, regardless of result descriptions', () => {
   const h = harness();
   try {
@@ -72,6 +88,24 @@ test('description content columns never appear in card mode, regardless of resul
     const details = columns.find(col => col.field === 'summary');
     assert.equal(details.title, '位置 / 时间');
     assert.equal(details.formatter({ getData: () => ({ rawItem: rows[0], summary: 'Description' }) }), '');
+  } finally { h.close(); }
+});
+
+test('card content date columns show dates and sort missing values last in both directions', () => {
+  const h = harness();
+  try {
+    h.context.getBookmarkItemCreationTime = item => ({ dateOnly: `date-${item.dateAdded}` });
+    h.context.escapeHtml = value => String(value);
+    const columns = h.context.getCanvasTabulatorColumns(true, 'structure', []);
+    for (const field of ['contentOldestCreated', 'contentNewestCreated']) {
+      const column = columns.find(item => item.field === field);
+      assert.ok(column);
+      assert.equal(column.formatter({ getValue: () => 123 }), 'date-123');
+      assert.equal(column.formatter({ getValue: () => 0 }), '-');
+      assert.ok(column.sorter(0, 123, null, null, null, 'asc') > 0);
+      assert.ok(-column.sorter(0, 123, null, null, null, 'desc') > 0);
+    }
+    assert.equal(h.context.getCanvasTabulatorColumns(true, 'description', []).some(item => item.field === 'contentOldestCreated'), false);
   } finally { h.close(); }
 });
 

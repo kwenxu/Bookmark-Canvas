@@ -6109,9 +6109,23 @@
     return { memberIds, memberIdSet };
   }
 
-  function triggerAnchorViewportSearch(slot, slotIndex, isTemp) {
-    if (!slot || typeof global.triggerAreaSearch !== 'function') return;
-    const scope = buildAnchorViewportSearchScope(slot, slotIndex, isTemp);
+  function buildCurrentViewportSearchScope() {
+    const state = getCanvasState();
+    const workspace = document.getElementById('canvasWorkspace');
+    if (!state || !workspace) return null;
+    const rect = workspace.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return null;
+    const zoom = Number(state.zoom) > 0 ? Number(state.zoom) : 1;
+    const panX = Number(state.panOffsetX) || 0;
+    const panY = Number(state.panOffsetY) || 0;
+    const range = { x: -panX / zoom, y: -panY / zoom, w: rect.width / zoom, h: rect.height / zoom,
+      viewW: rect.width, viewH: rect.height, zoom };
+    return { kind: 'anchor-viewport', id: 'current-viewport', source: 'anchor-viewport',
+      label: t('当前视野', 'Current viewport'), ...collectAnchorViewportSearchMembers(range), rectSnapshot: range };
+  }
+
+  function activateViewportSearchScope(scope, options = {}) {
+    if (typeof global.triggerAreaSearch !== 'function') return;
     if (!scope) return;
     const fullscreenElement = document.querySelector('.canvas-node-maximized');
     if (fullscreenElement) {
@@ -6129,7 +6143,12 @@
         }
       }
     }
-    global.triggerAreaSearch(scope);
+    global.triggerAreaSearch(scope, options);
+  }
+
+  function triggerAnchorViewportSearch(slot, slotIndex, isTemp) {
+    if (!slot) return;
+    activateViewportSearchScope(buildAnchorViewportSearchScope(slot, slotIndex, isTemp));
   }
 
   async function navigateToViewportFromAnchor(anchor) {
@@ -9291,6 +9310,9 @@
     toggleEntityPin,
     findDirectoryNodeByTarget,
     resolveAreaSearchScope,
+    buildAnchorViewportSearchScope,
+    buildCurrentViewportSearchScope,
+    activateViewportSearchScope,
     unpinByEntityId,
     unpinAllNonPermanent,
     navigateManualAnchorSlot,
