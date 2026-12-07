@@ -50,6 +50,7 @@ function createHarness() {
   });
   vm.runInContext(directorySource, context);
   const names = [
+    'formatPermanentCopyAlphaLabel', 'formatSearchLocationText',
     'getSearchExportSnapshot', 'getSearchExportScopeLabel',
     'getCanvasBookmarkBrowseScopeForFiltering',
     'extractSearchItemLocationDetails', 'extractSearchItemLocationsSummary',
@@ -341,5 +342,33 @@ test('copy and download actions preserve pin details and scope across both views
       }
     }
     assert.equal(outputs.length, 10);
+  } finally { harness.close(); }
+});
+
+test('multi-letter permanent copies, pinned table cells, and on-demand rich JSON fields behave consistently', () => {
+  const harness = createHarness();
+  try {
+    const { context, row } = harness;
+    context.copies = [{ copyId: 'copy-26', displayIndex: 27 }];
+    harness.pin(['permanent-main', 'temp-first']);
+    const snapshot = context.getSearchExportSnapshot();
+    assert.equal(snapshot.permanentCopies[0].label, '#AA');
+    const permEntry = { id: 'perm-bm', source: 'permanent', title: 'Perm', url: 'https://example.com' };
+    assert.deepEqual(
+      Array.from(context.extractSearchItemLocationDetails(permEntry, snapshot), d => d.text),
+      ['#A 永久栏目', '#AA 永久栏目']
+    );
+    assert.equal(context.formatTableRowCellPlainText({ id: 'first', type: 'temp-section' }, 'pinned', true, { exportSnapshot: snapshot }), '📌');
+    assert.equal(context.formatTableRowCellPlainText({ id: 'second', type: 'temp-section' }, 'pinned', true, { exportSnapshot: snapshot }), '-');
+    assert.equal(context.formatTableRowCellCsvText({ id: 'first', type: 'temp-section' }, 'pinned', true, { exportSnapshot: snapshot }), '📌');
+    assert.equal(context.formatTableRowCellCsvText({ id: 'second', type: 'temp-section' }, 'pinned', true, { exportSnapshot: snapshot }), '');
+    assert.equal(context.formatTableRowCellPlainText({ id: 'main', type: 'permanent-section' }, 'pinned', true, { exportSnapshot: snapshot }), '📌');
+
+    let pathCalls = 0;
+    context.getBookmarkItemPathsList = () => { pathCalls += 1; return [{ path: '/folder' }]; };
+    const payload = {};
+    context.attachSearchMetaToJsonPayloadItem(payload, row, true, new Set(['locations']), snapshot);
+    assert.equal(pathCalls, 0);
+    assert.deepEqual(Array.from(payload.searchMeta.locations), ['1 栏目一', '2 栏目二']);
   } finally { harness.close(); }
 });

@@ -122,6 +122,11 @@ test('empty-area grid follows visible column widths and viewport height without 
     assert.equal(grid.style.width, '500px');
     assert.equal(grid.style.getPropertyValue('--canvas-empty-row-height'), '38px');
     assert.deepEqual([...grid.children].map(el => el.style.left), ['37px', '337px', '447px', '499px']);
+    const initialFirstSpan = grid.firstElementChild;
+    height = 360;
+    h.context.syncCanvasTabulatorEmptyGrid();
+    assert.equal(grid.style.height, '284px');
+    assert.equal(grid.firstElementChild, initialFirstSpan, 'unchanged column boundaries keep existing span nodes');
     assert.equal(holder.querySelectorAll('.tabulator-row').length, 1);
     widths = [38, 420, 0, 52];
     height = 250;
@@ -240,5 +245,24 @@ test('reused bookmark tables update columns when entering, switching and leaving
     h.context.feedCanvasSearchTabulatorData(h.container, rows, 'ordinary', true);
     assert.equal(h.calls.columns.length, 4, 'unchanged layout is reused');
     assert.equal(h.calls.init.length, 0);
+  } finally { h.close(); }
+});
+
+test('right scrollbar immediate sync schedules empty grid via rAF instead of synchronous DOM rebuild', () => {
+  const h = harness();
+  try {
+    let scheduled = 0;
+    let syncGridRuns = 0;
+    h.context.canvasTabulatorEmptyGridRaf = null;
+    h.context.canvasTabulatorRightScrollRaf = null;
+    h.context.requestAnimationFrame = () => { scheduled += 1; return scheduled; };
+    h.context.cancelAnimationFrame = () => {};
+    vm.runInContext(['scheduleCanvasTabulatorEmptyGrid', 'syncCanvasTabulatorRightScrollbarLayout', 'syncCanvasTabulatorRightScrollbar'].map(extract).join('\n'), h.context);
+    const origSyncGrid = h.context.syncCanvasTabulatorEmptyGrid;
+    h.context.syncCanvasTabulatorEmptyGrid = (...args) => { syncGridRuns += 1; return origSyncGrid(...args); };
+    h.context.syncCanvasTabulatorRightScrollbar(true);
+    h.context.syncCanvasTabulatorRightScrollbar(true);
+    assert.equal(syncGridRuns, 0);
+    assert.equal(scheduled, 1);
   } finally { h.close(); }
 });

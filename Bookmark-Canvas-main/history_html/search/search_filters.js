@@ -6,7 +6,7 @@
     let context = null;
     let popover = null;
     let trigger = null;
-    let editing = null;
+    let drafts = new Map();
     let revision = 0;
     let refreshTimer = null;
     let positionFrame = null;
@@ -16,6 +16,17 @@
     const zh = () => typeof getCurrentLangSafe !== 'function' || getCurrentLangSafe() === 'zh_CN';
     const t = (cn, en) => zh() ? cn : en;
     const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    function alpha(value) {
+        const numeric = Number(value);
+        let slot = Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+        let out = '';
+        while (slot > 0) {
+            slot -= 1;
+            out = String.fromCharCode(65 + (slot % 26)) + out;
+            slot = Math.floor(slot / 26);
+        }
+        return out;
+    }
     const state = (key = mode()) => {
         if (!states.has(key)) states.set(key, defaults());
         return states.get(key);
@@ -74,7 +85,7 @@
     }
     function countBounds() {
         if (context?.browseRoot) return null;
-        return mode() === 'bookmark' ? (context?.counted || countRange(state('bookmark').counted)) : null;
+        return mode() === 'bookmark' ? (context?.counted || countRange(state('bookmark').counted, context?.now)) : null;
     }
     function countIndex() {
         const bounds = countBounds();
@@ -102,23 +113,44 @@
         const value = state('bookmark').counted;
         return value.preset === 'all' ? t('访问次数', 'Visits') : `${t('访问次数', 'Visits')} · ${timeLabel(value)}`;
     }
-    function begin(query, source) {
-        tableValues = new WeakMap();
-        if (typeof invalidateCanvasBookmarkVisitStatsCache === 'function') invalidateCanvasBookmarkVisitStatsCache();
+    function syncCommand(query, source = 'input') {
         const s = state();
-        if (mode() === 'bookmark' && (source === 'input' || s.commandQuery !== query)) {
-            const isHot = typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(query);
-            const isRecent = typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(query);
-            const isCreated = typeof isCanvasHistorySearchQuery === 'function' && isCanvasHistorySearchQuery(query);
+        const trimmed = String(query || '').trim();
+        if (mode() === 'bookmark' && (source === 'input' || s.commandQuery !== trimmed)) {
+            const isHot = typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(trimmed);
+            const isRecent = typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(trimmed);
+            const isCreated = typeof isCanvasHistorySearchQuery === 'function' && isCanvasHistorySearchQuery(trimmed);
             if (isHot || isRecent || isCreated) {
+                if (!s.commandSort) {
+                    s.savedSort = {
+                        sort: s.sort,
+                        dir: s.dir,
+                        manualSort: !!s.manualSort,
+                        tableSorters: s.tableSorters ? s.tableSorters.map(sorter => ({ column: sorter.column, dir: sorter.dir })) : null,
+                        tableField: s.tableField
+                    };
+                }
                 s.sort = isHot ? 'visitCount' : isRecent ? 'lastVisitTime' : 'dateAdded';
                 s.dir = 'desc';
                 s.commandSort = true;
                 s.manualSort = false;
                 s.tableSorters = null;
-            } else if (s.commandSort) { s.sort = 'default'; s.commandSort = false; }
-            s.commandQuery = query;
+            } else if (s.commandSort) {
+                if (s.savedSort) Object.assign(s, s.savedSort);
+                else Object.assign(s, { sort: 'default', dir: 'desc', manualSort: false, tableSorters: null });
+                s.commandSort = false;
+                s.savedSort = null;
+            }
+            s.commandQuery = trimmed;
         }
+        return active();
+    }
+    function begin(query, source) {
+        tableValues = new WeakMap();
+        if (typeof invalidateCanvasBookmarkVisitStatsCache === 'function') invalidateCanvasBookmarkVisitStatsCache();
+        const s = state();
+        syncCommand(query, source);
+        const now = new Date();
         const pins = typeof refreshCanvasSearchPinnedSnapshot === 'function' ? refreshCanvasSearchPinnedSnapshot() : null;
         const scope = ui().areaSearchScope || (typeof getActiveFullscreenSearchScopeForFiltering === 'function' ? getActiveFullscreenSearchScopeForFiltering() : null);
         const copies = typeof getPermanentCopyShellsForSearch === 'function' ? getPermanentCopyShellsForSearch() : [];
@@ -131,7 +163,7 @@
                 (!tag?.active || (tag.kind === 'color' && !tag.showBookmarks))) ||
             (typeof isNoteBrowseRootQuery === 'function' && isNoteBrowseRootQuery(query) && !note?.active)
         );
-        context = { pins, scope, copies, browseRoot, created: range(s.created), visited: range(s.visited), counted: countRange(s.counted) };
+        context = { now, pins, scope, copies, browseRoot, created: range(s.created, now), visited: range(s.visited, now), counted: countRange(s.counted, now) };
         context.signature = signature();
         return context;
     }
@@ -150,7 +182,10 @@
                 } else if (scope.kind !== 'permanent' || String(scope.copyId || '') !== copyId) return false;
             }
             if (!pinned) return true;
-            return !!ctx.pins && (copyId ? ctx.pins.permanentCopies.has(copyId) : ctx.pins.permanentMain);
+            if (!ctx.pins) return false;
+            return typeof ctx.pins.isPinned === 'function'
+                ? ctx.pins.isPinned(copyId ? 'permanent-copy' : 'permanent-main', copyId, false)
+                : (copyId ? ctx.pins.permanentCopies.has(copyId) : ctx.pins.permanentMain);
         });
     }
     function filterIndex(items, key = mode()) {
@@ -171,7 +206,13 @@
                 if (item.source === 'permanent') {
                     if (!copies.length) continue;
                     if (s.onlyPinned || ctx.scope) item = Object.assign({}, item, { _searchAllowedCopyIds: copies });
-                } else if (s.onlyPinned && !(ctx.pins && ctx.pins.tempSections.has(String(item.sectionId || '')))) continue;
+                } else if (s.onlyPinned) {
+                    const secId = String(item.sectionId || '');
+                    const secPinned = !!(ctx.pins && (typeof ctx.pins.isPinned === 'function'
+                        ? ctx.pins.isPinned('temp-section', secId, false)
+                        : ctx.pins.tempSections.has(secId)));
+                    if (!secPinned) continue;
+                }
                 if (!ctx.browseRoot && !inRange(item.dateAdded, ctx.created)) continue;
                 if (!ctx.browseRoot && (ctx.visited || ctx.counted)) {
                     const stats = getCanvasBookmarkVisitStats(item);
@@ -198,7 +239,7 @@
         return item._searchAllowedCopyIds.map(copyId => {
             const index = context.copies.findIndex(copy => String(copy.copyId) === copyId);
             const display = index < 0 ? 1 : typeof getPermanentCopySearchDisplayIndex === 'function' ? getPermanentCopySearchDisplayIndex(context.copies[index], index) : index + 2;
-            const label = `#${String.fromCharCode(64 + display)}`;
+            const label = `#${alpha(display) || 'A'}`;
             return Object.assign({}, item, { copyId: copyId || null, label, sectionLabel: label });
         });
     }
@@ -256,6 +297,13 @@
             if (typeof compareCanvasBookmarkScoredPairs === 'function') return compareCanvasBookmarkScoredPairs(a.groupModel?.firstChild || { item: a }, b.groupModel?.firstChild || { item: b }, context?.scope);
             return 0;
         }
+        const rowFor = item => {
+            if (typeof buildCanvasTabulatorData === 'function') {
+                if (!tableValues.has(item)) tableValues.set(item, buildCanvasTabulatorData([item], ui().query || '', { isZh: zh() })[0] || item);
+                return tableValues.get(item);
+            }
+            return null;
+        };
         const value = (item, field) => {
             if (field === 'dateAdded') {
                 const timestamp = typeof getBookmarkItemCreationTime === 'function' ? getBookmarkItemCreationTime(item).timestamp : Number(item.dateAdded) || 0;
@@ -265,13 +313,16 @@
                 const stats = item[field] !== undefined ? item : getCanvasBookmarkVisitStats(item);
                 return Number(stats[field]) || 0;
             }
-            if (typeof buildCanvasTabulatorData === 'function') {
-                if (!tableValues.has(item)) tableValues.set(item, buildCanvasTabulatorData([item], ui().query || '', { isZh: zh() })[0] || item);
-                return tableValues.get(item)[field] ?? '';
-            }
+            const row = rowFor(item);
+            if (row) return row[field] ?? '';
             return item[field] ?? item.rawItem?.[field] ?? '';
         };
         for (const sorter of tableSort()) {
+            if (typeof compareCanvasSearchFieldValues === 'function' && !['dateAdded', 'lastVisitTime', 'visitCount'].includes(sorter.column)) {
+                const delta = compareCanvasSearchFieldValues(a, b, sorter.column, sorter.dir, rowFor(a), rowFor(b));
+                if (delta) return delta;
+                continue;
+            }
             const av = value(a, sorter.column), bv = value(b, sorter.column);
             if (sorter.column === 'dateAdded' || sorter.column === 'lastVisitTime') {
                 if (!av && bv) return 1;
@@ -327,7 +378,8 @@
     function buttonHtml() {
         const count = conditions().length;
         const label = t('筛选', 'Filter') + (count ? ` (${count})` : '');
-        return `<button type="button" class="canvas-search-filter-btn${count ? ' active' : ''}" data-tooltip="${label}" aria-label="${label}" aria-haspopup="dialog" aria-expanded="false" aria-controls="canvasSearchFilterPopover"><i class="fas fa-filter" aria-hidden="true"></i></button>`;
+        const expanded = String(!!popover && !popover.hidden);
+        return `<button type="button" class="canvas-search-filter-btn${count ? ' active' : ''}" data-tooltip="${label}" aria-label="${label}" aria-haspopup="dialog" aria-expanded="${expanded}" aria-controls="canvasSearchFilterPopover"><i class="fas fa-filter" aria-hidden="true"></i></button>`;
     }
     function chipsHtml() {
         const labels = conditions();
@@ -340,7 +392,7 @@
     function close(restore = false) {
         if (!popover || popover.hidden) return;
         popover.hidden = true;
-        editing = null;
+        drafts.clear();
         syncButtons();
         if (restore) (document.querySelector('.canvas-search-filter-btn') || trigger)?.focus();
     }
@@ -365,11 +417,26 @@
         positionFrame = global.requestAnimationFrame(() => { positionFrame = null; position(); });
     }
     const localDateValue = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    function dateEditor(key, name, stored) {
-        const today = new Date();
-        const initial = stored || (name === 'end' ? localDateValue(today) : '');
+    const draftKey = key => `${mode()}:${key}`;
+    function buildSideDraft(stored, isEnd, today) {
+        const initial = stored || (isEnd ? localDateValue(today) : '');
         const parts = initial ? initial.split('-') : [String(today.getFullYear()), '', ''];
-        const values = { year: parts[0], month: parts[1], day: parts[2] };
+        return { year: parts[0], month: parts[1], day: parts[2], value: initial };
+    }
+    function ensureDraft(key) {
+        const dk = draftKey(key);
+        if (!drafts.has(dk)) {
+            const today = new Date();
+            const v = state()[key] || {};
+            drafts.set(dk, { start: buildSideDraft(v.start, false, today), end: buildSideDraft(v.end, true, today) });
+        }
+        return drafts.get(dk);
+    }
+    function dateEditor(key, name, stored, sideDraft) {
+        const today = new Date();
+        const side = sideDraft || buildSideDraft(stored, name === 'end', today);
+        const initial = side.value;
+        const values = { year: side.year, month: side.month, day: side.day };
         const labels = { year: t('年', 'Year'), month: t('月', 'Month'), day: t('日', 'Day') };
         const order = zh() ? ['year', 'month', 'day'] : ['month', 'day', 'year'];
         const label = name === 'start' ? t('开始日期', 'Start date') : t('结束日期（含当天）', 'End date (inclusive)');
@@ -377,11 +444,17 @@
     }
     function syncDateEditor(input) {
         const editor = input.closest('[data-date-name]');
+        const form = input.closest('[data-time-form]');
         if (!editor) return;
         const parts = {};
         editor.querySelectorAll('[data-date-part]').forEach(field => { parts[field.dataset.datePart] = field.value.trim(); });
         const complete = /^\d{4}$/.test(parts.year) && /^\d{1,2}$/.test(parts.month) && /^\d{1,2}$/.test(parts.day);
-        editor.querySelector('input[type="hidden"]').value = complete ? `${parts.year}-${parts.month.padStart(2, '0')}-${parts.day.padStart(2, '0')}` : '';
+        const value = complete ? `${parts.year}-${parts.month.padStart(2, '0')}-${parts.day.padStart(2, '0')}` : '';
+        editor.querySelector('input[type="hidden"]').value = value;
+        const draft = form && drafts.get(draftKey(form.dataset.timeForm));
+        if (draft && draft[editor.dataset.dateName]) {
+            Object.assign(draft[editor.dataset.dateName], { year: parts.year, month: parts.month, day: parts.day, value });
+        }
     }
     function renderPopover() {
         if (!popover) return;
@@ -391,9 +464,14 @@
 
         const timeGroup = (key, label, glyph) => {
             const value = s[key];
-            const edit = editing === key;
-            return `<fieldset class="canvas-search-filter-time"><legend>${icon(glyph)} ${label}</legend><div class="canvas-search-filter-presets">${presets().map(([id, text]) => `<button type="button" class="canvas-temp-bubble-chip${(edit ? id === 'custom' : value.preset === id) ? ' active' : ''}" data-time-key="${key}" data-preset="${id}" aria-pressed="${edit ? id === 'custom' : value.preset === id}">${esc(key === 'counted' && id === 'all' ? t('累计', 'Lifetime') : text)}</button>`).join('')}</div>${edit ? `<form class="canvas-search-filter-dates" data-time-form="${key}" aria-label="${label} ${t('自定义日期', 'custom dates')}" novalidate>
-                <div class="canvas-search-filter-date-fields">${dateEditor(key, 'start', value.start)}${dateEditor(key, 'end', value.end)}</div>
+            const draft = drafts.get(draftKey(key));
+            const edit = !!draft;
+            const activeId = edit ? 'custom' : value.preset;
+            return `<fieldset class="canvas-search-filter-time"><legend id="filter-${key}-legend">${icon(glyph)} ${label}</legend><div class="canvas-search-filter-presets" role="radiogroup" aria-labelledby="filter-${key}-legend">${presets().map(([id, text]) => {
+                const checked = activeId === id;
+                return `<button type="button" role="radio" aria-checked="${checked}" tabindex="${checked ? '0' : '-1'}" class="canvas-temp-bubble-chip${checked ? ' active' : ''}" data-time-key="${key}" data-preset="${id}">${esc(key === 'counted' && id === 'all' ? t('累计', 'Lifetime') : text)}</button>`;
+            }).join('')}</div>${edit ? `<form class="canvas-search-filter-dates" data-time-form="${key}" aria-label="${label} ${t('自定义日期', 'custom dates')}" novalidate>
+                <div class="canvas-search-filter-date-fields">${dateEditor(key, 'start', value.start, draft.start)}${dateEditor(key, 'end', value.end, draft.end)}</div>
                 <p id="filter-${key}-error" role="alert" class="canvas-search-filter-error"></p><div class="canvas-search-filter-date-actions"><button class="canvas-temp-custom-confirm-btn" type="submit">${t('应用', 'Apply')}</button><button class="canvas-export-op-btn" type="button" data-filter-action="cancel">${t('取消', 'Cancel')}</button></div></form>` : value.preset === 'custom' ? `<p class="canvas-search-filter-date-summary">${esc(timeLabel(value))}</p>` : ''}</fieldset>`;
         };
         const bookmarkBody = mode() === 'bookmark' ? `${divider}${timeGroup('created', t('创建时间', 'Created'), 'calendar-plus')}${timeGroup('visited', t('最近访问', 'Last visited'), 'history')}${divider}${timeGroup('counted', t('访问次数', 'Visit count'), 'chart-bar')}` : '';
@@ -413,7 +491,7 @@
         if (typeof hideTempSectionBubble === 'function') hideTempSectionBubble(true);
         if (typeof hideSearchExportConfigPopover === 'function') hideSearchExportConfigPopover();
         trigger = button;
-        editing = null;
+        drafts.clear();
         if (!popover) {
             popover = document.createElement('section');
             popover.id = 'canvasSearchFilterPopover';
@@ -424,6 +502,27 @@
             popover.addEventListener('change', onChange);
             popover.addEventListener('click', onPopoverClick);
             popover.addEventListener('submit', onSubmit);
+            popover.addEventListener('keydown', event => {
+                const radio = event.target.closest('[role="radio"]');
+                const group = radio && radio.closest('[role="radiogroup"]');
+                if (!group || !['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) return;
+                event.preventDefault();
+                const radios = Array.from(group.querySelectorAll('[role="radio"]'));
+                const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+                const next = radios[(radios.indexOf(radio) + step + radios.length) % radios.length];
+                if (!next) return;
+                const key = next.dataset.timeKey, preset = next.dataset.preset;
+                if (preset === 'custom') {
+                    ensureDraft(key);
+                    renderPopover();
+                } else {
+                    state()[key] = { preset };
+                    drafts.delete(draftKey(key));
+                    changed();
+                    renderPopover();
+                }
+                popover.querySelector(`[data-time-key="${key}"][data-preset="${preset}"]`)?.focus();
+            });
             popover.addEventListener('input', event => {
                 if (!event.target.dataset.datePart) return;
                 syncDateEditor(event.target);
@@ -451,17 +550,22 @@
         if (!button) return;
         if (button.dataset.preset) {
             const key = button.dataset.timeKey;
-            if (button.dataset.preset === 'custom') { editing = key; renderPopover(); popover.querySelector('[data-date-name="start"] [data-date-part="month"]')?.focus(); return; }
+            if (button.dataset.preset === 'custom') { ensureDraft(key); renderPopover(); popover.querySelector(`[data-time-form="${key}"] [data-date-name="start"] [data-date-part="month"]`)?.focus(); return; }
             state()[key] = { preset: button.dataset.preset };
-            editing = null;
+            drafts.delete(draftKey(key));
             changed();
             renderPopover();
             popover.querySelector(`[data-time-key="${key}"][data-preset="${button.dataset.preset}"]`)?.focus();
         }
         const action = button.dataset.filterAction;
         if (action === 'close') close(true);
-        if (action === 'cancel') { const key = editing; editing = null; renderPopover(); popover.querySelector(`[data-time-key="${key}"][data-preset="custom"]`)?.focus(); }
-        if (action === 'reset') { Object.assign(state(), { onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' } }); editing = null; changed(); renderPopover(); popover.querySelector('[data-filter-action="reset"]')?.focus(); }
+        if (action === 'cancel') {
+            const key = button.closest('[data-time-form]')?.dataset.timeForm;
+            if (key) drafts.delete(draftKey(key));
+            renderPopover();
+            if (key) popover.querySelector(`[data-time-key="${key}"][data-preset="custom"]`)?.focus();
+        }
+        if (action === 'reset') { Object.assign(state(), { onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' } }); drafts.clear(); changed(); renderPopover(); popover.querySelector('[data-filter-action="reset"]')?.focus(); }
         if (action === 'help') {
             const help = popover.querySelector('#canvas-search-time-help');
             help.hidden = !help.hidden;
@@ -489,7 +593,7 @@
             return;
         }
         state()[key] = value;
-        editing = null;
+        drafts.delete(draftKey(key));
         changed();
         renderPopover();
         popover.querySelector(`[data-time-key="${key}"][data-preset="custom"]`)?.focus();
@@ -530,7 +634,7 @@
                 const descriptors = sorters.map(sorter => ({ column: sorter.field || (typeof sorter.column === 'string' ? sorter.column : sorter.column?.getField?.()), dir: sorter.dir })).filter(sorter => sorter.column);
                 if (JSON.stringify(tableSort()) === JSON.stringify(descriptors)) return;
                 s.tableSorters = descriptors.length ? descriptors : null;
-                s.sort = next; s.dir = first?.dir || 'desc'; s.tableField = field; s.commandSort = false; s.manualSort = true;
+                s.sort = next; s.dir = first?.dir || 'desc'; s.tableField = field; s.commandSort = false; s.savedSort = null; s.manualSort = !!first;
                 changed({ clearSelection: false });
             }, 0);
         };
@@ -543,18 +647,41 @@
         if (button) { event.preventDefault(); event.stopPropagation(); open(button); return; }
         const clear = event.target.closest('[data-clear-search-filter]');
         if (clear) {
+            const allChips = Array.from(document.querySelectorAll('[data-clear-search-filter]'));
+            const index = Math.max(0, allChips.indexOf(clear));
             const key = clear.dataset.clearSearchFilter;
             state()[key] = key === 'onlyPinned' ? false : { preset: 'all' };
+            drafts.delete(draftKey(key));
             changed();
+            if (popover && !popover.hidden) renderPopover();
+            const panel = typeof getSearchResultsPanel === 'function' ? getSearchResultsPanel() : null;
+            if (!panel || panel.classList.contains('visible')) {
+                const remaining = document.querySelectorAll('[data-clear-search-filter]');
+                (remaining[Math.min(index, remaining.length - 1)] || document.querySelector('.canvas-search-filter-btn') || document.getElementById('searchInput'))?.focus();
+            } else {
+                document.getElementById('searchInput')?.focus();
+            }
             return;
         }
         if (popover && !popover.hidden && !popover.contains(event.target)) close();
     }, true);
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && popover && !popover.hidden) { event.preventDefault(); event.stopImmediatePropagation(); close(true); }
+        if (event.key === 'Tab' && popover && !popover.hidden && popover.contains(document.activeElement)) {
+            const focusables = Array.from(popover.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"])')).filter(el => !el.closest('[hidden]'));
+            if (focusables.length) {
+                const first = focusables[0], last = focusables[focusables.length - 1];
+                if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); return; }
+                if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); return; }
+            }
+        }
+        if (event.key === 'Escape' && popover && !popover.hidden && (popover.contains(document.activeElement) || document.activeElement?.closest?.('.canvas-search-filter-btn') || !document.activeElement || document.activeElement === document.body)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            close(true);
+        }
         if (event.isComposing && event.key === 'Enter' && popover?.contains(event.target)) event.stopImmediatePropagation();
     }, true);
-    global.addEventListener('resize', position);
-    global.addEventListener('scroll', position, true);
-    global.CanvasSearchFilters = { state, active, statsErrorMessage, reposition, countBounds, countIndex, statsReady, prepareStats, countLabel, countRange, range, inRange, signature, needsStats, begin, filterIndex, domainIndex, domainLocations, pruneTree, prunePayload, snapshot, locationAllowed, sortResults, compare, buttonHtml, chipsHtml, close, changed, scheduleRefresh, tableSort, syncTable, bindTable };
+    global.addEventListener('resize', reposition);
+    global.addEventListener('scroll', reposition, true);
+    global.CanvasSearchFilters = { state, active, syncCommand, statsErrorMessage, reposition, countBounds, countIndex, statsReady, prepareStats, countLabel, countRange, range, inRange, signature, needsStats, begin, filterIndex, domainIndex, domainLocations, pruneTree, prunePayload, snapshot, locationAllowed, sortResults, compare, buttonHtml, chipsHtml, close, changed, scheduleRefresh, tableSort, syncTable, bindTable };
 })(window);

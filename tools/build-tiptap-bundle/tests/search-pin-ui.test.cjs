@@ -38,6 +38,7 @@ function createHarness() {
   });
   vm.runInContext(directorySource, context);
   const names = [
+    'formatPermanentCopyAlphaLabel', 'getPermanentCopyLabelForBookmarkSearch',
     'refreshCanvasSearchPinnedSnapshot', 'getCanvasSearchPinTarget',
     'isCanvasSearchTargetPinned', 'renderCanvasSearchLocationPinHtml',
     'renderCanvasSearchPinIndicatorHtml', 'syncCanvasSearchPinIndicators',
@@ -230,5 +231,93 @@ test('bucket markers follow membership while entity indicators show only direct 
     h.window.dispatchEvent(new h.window.CustomEvent('canvas-directory-pinned-keys-changed'));
     assert.equal(indicator.hidden, false);
     assert.equal(h.panel.querySelector('button, [tabindex], [aria-pressed]'), null);
+  } finally { h.close(); }
+});
+
+test('snapshot caches unchanged structure, exposes isPinned, and formats copy #AA beyond 26 slots', () => {
+  const h = createHarness();
+  try {
+    h.state.tempSections.push({ ...section('first', 30), label: 'A-1' });
+    h.pin(['permanent-main', 'temp-split-bucket-A']);
+    const firstSnap = h.directory.getPinnedEntitySnapshot();
+    const secondSnap = h.directory.getPinnedEntitySnapshot();
+    assert.equal(firstSnap, secondSnap);
+    assert.equal(firstSnap.isPinned('permanent-main', '', true), true);
+    assert.equal(firstSnap.isPinned('temp-section', 'first', false), true);
+    assert.equal(firstSnap.isPinned('temp-section', 'first', true), false);
+
+    h.state.tempSections[0].x = 400;
+    const movedSnap = h.directory.getPinnedEntitySnapshot();
+    assert.notEqual(movedSnap, firstSnap);
+
+    h.context.getPermanentCopyShellsForSearch = () => [{ copyId: 'copy-aa', displayIndex: 27 }];
+    assert.equal(h.context.getPermanentCopyLabelForBookmarkSearch('copy-aa'), '#AA');
+    const html = h.context.renderCanvasBookmarkLocationsHtml({
+      id: 'bm',
+      type: 'bookmark-item',
+      locations: [{ id: 'bm', source: 'permanent', copyId: null, label: '#A' }],
+    }, { isZh: true });
+    assert.match(html, /#AA/);
+    assert.doesNotMatch(html, /#\[/);
+  } finally { h.close(); }
+});
+
+test('refresh invalidates search caches immediately even when the directory is not rendered', () => {
+  const h = createHarness();
+  try {
+    h.state.mdNodes.push({ id: 'group', subtype: 'card-group', label: 'Group', x: 0, y: 0, width: 200, height: 200 });
+    h.window.localStorage.setItem('bcs:perm:copies', JSON.stringify([{ id: 'copy', displayIndex: 1 }]));
+    const copy = h.window.document.createElement('div');
+    copy.className = 'permanent-bookmark-section permanent-section-copy';
+    copy.dataset.permanentSectionCopyId = 'copy';
+    copy.style.cssText = 'left: 20px; top: 20px; width: 60px; height: 60px';
+    h.window.document.body.appendChild(copy);
+    h.pin(['permanent-copy-copy']);
+    const scope = { kind: 'md-node', id: 'group', source: 'directory', directoryKey: 'card-group-item-group' };
+    const first = h.directory.getPinnedEntitySnapshot();
+    assert.ok(h.directory.resolveAreaSearchScope(scope).memberIds.includes('copy'));
+    assert.equal(h.directory.getPinnedEntitySnapshot(), first);
+
+    // The directory reads live copy geometry; the persisted shell is unchanged.
+    copy.style.left = '400px';
+    h.directory.refresh();
+    assert.equal(h.directory.resolveAreaSearchScope(scope).memberIds.includes('copy'), false);
+    const refreshed = h.directory.getPinnedEntitySnapshot();
+    assert.notEqual(refreshed, first);
+    assert.equal(refreshed.isPinned('permanent-copy', 'copy', true), true);
+    assert.equal(h.directory.getPinnedEntitySnapshot(), refreshed, 'unchanged reads still reuse the cache');
+
+    copy.style.left = '20px';
+    h.directory.refresh({ force: true });
+    assert.ok(h.directory.resolveAreaSearchScope(scope).memberIds.includes('copy'));
+  } finally { h.close(); }
+});
+
+test('cache fingerprints distinguish delimiters in section labels and titles', () => {
+  const h = createHarness();
+  try {
+    const card = { ...section('card'), label: 'a:b', title: 'c' };
+    h.state.tempSections.push(card);
+    const scope = { kind: 'temp-section', id: 'card', source: 'directory', directoryKey: 'temp-card' };
+    assert.equal(h.directory.resolveAreaSearchScope(scope).label, 'a:b c');
+    Object.assign(card, { label: 'a', title: 'b:c' });
+    assert.equal(h.directory.resolveAreaSearchScope(scope).label, 'a b:c');
+  } finally { h.close(); }
+});
+
+test('cache tracks the displayed markdown title beyond blank source lines', () => {
+  const h = createHarness();
+  try {
+    const card = { id: 'card', markdownSource: '\nAlpha', x: 0, y: 0, width: 60, height: 60 };
+    h.state.mdNodes.push(card);
+    const scope = { kind: 'md-node', id: 'card', source: 'directory', directoryKey: 'blank-card' };
+    assert.match(h.directory.resolveAreaSearchScope(scope).label, /Alpha/);
+    card.markdownSource = '\nBravo';
+    assert.match(h.directory.resolveAreaSearchScope(scope).label, /Bravo/);
+    assert.equal(h.directory.getMdNodeTitle(card), 'Bravo');
+    card.title = 'Explicit';
+    assert.match(h.directory.resolveAreaSearchScope(scope).label, /Explicit/);
+    card.title = '';
+    assert.match(h.directory.resolveAreaSearchScope(scope).label, /Bravo/);
   } finally { h.close(); }
 });

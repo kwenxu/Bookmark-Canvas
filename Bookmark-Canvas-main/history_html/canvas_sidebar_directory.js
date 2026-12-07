@@ -23,14 +23,21 @@
     'folder-other'
   ]);
 
-  function loadPinnedKeys() {
+  function readPinnedKeysSnapshot() {
     try {
       const raw = localStorage.getItem(PINNED_KEYS_STORAGE_KEY);
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+      return {
+        raw: typeof raw === 'string' ? raw : '',
+        keys: Array.isArray(parsed) ? parsed.filter(Boolean) : []
+      };
     } catch (_) {
-      return [];
+      return { raw: '', keys: [] };
     }
+  }
+
+  function loadPinnedKeys() {
+    return readPinnedKeysSnapshot().keys;
   }
 
   function savePinnedKeys(keys) {
@@ -1082,12 +1089,17 @@
     return fallback;
   }
 
+  const mdNodeTitleCache = new WeakMap();
+
   function getMdNodeTitle(node) {
-    if (!node) return '--';
+    if (!node || typeof node !== 'object') return '--';
     const mainText = (typeof node.title === 'string' && node.title.trim()) ? node.title.trim() : (node.markdownSource || node.text || node.html || '');
+    const cached = mdNodeTitleCache.get(node);
+    if (cached && cached.source === mainText) return cached.title;
     const bySourceLine = normalizeMdNodeTitleLine(getFirstLineText(mainText));
-    if (bySourceLine) return bySourceLine;
-    return '--';
+    const title = bySourceLine || '--';
+    mdNodeTitleCache.set(node, { source: mainText, title });
+    return title;
   }
 
   function sortTempSections(a, b) {
@@ -2057,8 +2069,8 @@
           return {
             x: parseFloat(el.style.left) || 0,
             y: parseFloat(el.style.top) || 0,
-            w: el.offsetWidth || parseFloat(el.style.width) || 0,
-            h: el.offsetHeight || parseFloat(el.style.height) || 0
+            w: parseFloat(el.style.width) || el.offsetWidth || 0,
+            h: parseFloat(el.style.height) || el.offsetHeight || 0
           };
         }
       }
@@ -2069,8 +2081,8 @@
           return {
             x: parseFloat(el.style.left) || 0,
             y: parseFloat(el.style.top) || 0,
-            w: el.offsetWidth || parseFloat(el.style.width) || 0,
-            h: el.offsetHeight || parseFloat(el.style.height) || 0
+            w: parseFloat(el.style.width) || el.offsetWidth || 0,
+            h: parseFloat(el.style.height) || el.offsetHeight || 0
           };
         }
         const x = Number(item.left);
@@ -4702,18 +4714,21 @@
     return typeof window !== 'undefined' && window.__bookmarkCanvasSearchStateReady === true;
   }
 
-  function buildCurrentDirectoryNodeDataMap() {
-    const map = new Map();
-    const walk = (node) => {
-      if (!node || !node.key) return;
-      map.set(node.key, node);
-      (node.children || []).forEach(walk);
-    };
-    buildDirectoryData().forEach(walk);
-    return map;
+  let cachedDirectoryNodeDataMapEntry = null;
+  let cachedPinnedEntitySnapshotEntry = null;
+
+  function invalidateDirectorySearchCaches() {
+    cachedDirectoryNodeDataMapEntry = null;
+    cachedPinnedEntitySnapshotEntry = null;
   }
 
-  function getPinnedEntitySnapshot() {
+  function formatDirectPinKey(kind, id) {
+    const normalizedKind = normalizeText(kind);
+    const normalizedId = normalizedKind === 'permanent-main' ? '' : normalizeText(id);
+    return `${normalizedKind}:${normalizedId}`;
+  }
+
+  function createPinnedEntitySnapshot() {
     const snapshot = {
       permanentMain: false,
       permanentCopies: new Set(),
@@ -4721,12 +4736,109 @@
       mdNodes: new Set(),
       cardGroups: new Set(),
       edges: new Set(),
-      directPins: new Set()
+      directPins: new Set(),
+      isPinned(kind, id = '', direct = false) {
+        const normalizedKind = normalizeText(kind);
+        if (!normalizedKind) return false;
+        if (direct) return snapshot.directPins.has(formatDirectPinKey(normalizedKind, id));
+        if (normalizedKind === 'permanent-main') return snapshot.permanentMain === true;
+        const fields = {
+          'permanent-copy': 'permanentCopies',
+          'temp-section': 'tempSections',
+          'card-group': 'cardGroups',
+          'md-node': 'mdNodes',
+          edge: 'edges'
+        };
+        const set = snapshot[fields[normalizedKind]];
+        return !!(set && set.has(normalizeText(id)));
+      }
     };
-    const keys = loadPinnedKeys();
-    if (!keys.length) return snapshot;
-    const { pinnedNodes } = collectPinnedDirectoryNodes(buildCurrentDirectoryNodeDataMap(), keys);
+    return snapshot;
+  }
+
+  function getDirectoryStructureCacheKey(stateInput = null, copiesInput = null) {
+    // Detect state edits between refresh notifications. Explicit refreshes also
+    // invalidate both caches, including dependencies outside this fingerprint
+    // (for example live DOM geometry), even while the sidebar is hidden.
+    const state = stateInput || getCanvasState();
+    if (!state || typeof state !== 'object') return '';
+    const copies = Array.isArray(copiesInput) ? copiesInput : readPermanentCopies();
+    const syncFlags = getDirectoryColorSyncFlags();
+    const parts = [getLang(), syncFlags.defaultColorSync ? '1' : '0', syncFlags.locatableColorSync ? '1' : '0'];
+
+    const mainShell = getPermanentMainShell();
+    if (mainShell && mainShell.cardState) {
+      const cs = mainShell.cardState;
+      parts.push(['pm', cs.left, cs.top, cs.width, cs.height]);
+    } else {
+      const permEl = typeof document !== 'undefined' ? document.getElementById('permanentSection') : null;
+      parts.push(permEl ? ['pmEl', permEl.style.left, permEl.style.top, permEl.style.width, permEl.style.height] : ['pm', null]);
+    }
+
+    for (let i = 0; i < copies.length; i++) {
+      const c = copies[i];
+      if (!c) continue;
+      parts.push(['pc', c.id, c.displayIndex, c.left, c.top, c.width, c.height]);
+    }
+
+    const tempSections = Array.isArray(state.tempSections) ? state.tempSections : [];
+    for (let i = 0; i < tempSections.length; i++) {
+      const s = tempSections[i];
+      if (!s) continue;
+      parts.push(['ts', s.id, s.label, s.title, s.name, s.tempKind, s.source, !!s.isSnapshot, !!s.isSpecial, s.color, s.x, s.y, s.width, s.height]);
+    }
+
+    const mdNodes = Array.isArray(state.mdNodes) ? state.mdNodes : [];
+    for (let i = 0; i < mdNodes.length; i++) {
+      const n = mdNodes[i];
+      if (!n) continue;
+      parts.push(['md', n.id, n.subtype, n.source, n.label, getMdNodeTitle(n), n.createdAt, n.color, n.colorHex, n.x, n.y, n.width, n.height]);
+    }
+
+    const edges = Array.isArray(state.edges) ? state.edges : [];
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (!e) continue;
+      parts.push(['ed', e.id, e.label, e.fromNode, e.toNode, e.color, e.colorHex]);
+    }
+
+    return JSON.stringify(parts);
+  }
+
+  function buildCurrentDirectoryNodeDataMap(stateInput = null, copiesInput = null, precomputedKey = '') {
+    const state = stateInput || getCanvasState();
+    const copies = Array.isArray(copiesInput) ? copiesInput : readPermanentCopies();
+    const cacheKey = precomputedKey || getDirectoryStructureCacheKey(state, copies);
+    if (cacheKey && cachedDirectoryNodeDataMapEntry && cachedDirectoryNodeDataMapEntry.key === cacheKey) {
+      return cachedDirectoryNodeDataMapEntry.map;
+    }
+    const map = new Map();
+    const walk = (node) => {
+      if (!node || !node.key) return;
+      map.set(node.key, node);
+      (node.children || []).forEach(walk);
+    };
+    buildDirectoryData({ state, copies }).forEach(walk);
+    if (cacheKey) {
+      cachedDirectoryNodeDataMapEntry = { key: cacheKey, map };
+    }
+    return map;
+  }
+
+  function getPinnedEntitySnapshot() {
+    const { raw, keys } = readPinnedKeysSnapshot();
+    if (!keys.length) return createPinnedEntitySnapshot();
     const state = getCanvasState();
+    const copies = readPermanentCopies();
+    const structureKey = getDirectoryStructureCacheKey(state, copies);
+    if (structureKey && cachedPinnedEntitySnapshotEntry
+      && cachedPinnedEntitySnapshotEntry.structureKey === structureKey
+      && cachedPinnedEntitySnapshotEntry.rawPinned === raw) {
+      return cachedPinnedEntitySnapshotEntry.snapshot;
+    }
+    const snapshot = createPinnedEntitySnapshot();
+    const nodeMap = buildCurrentDirectoryNodeDataMap(state, copies, structureKey);
+    const { pinnedNodes } = collectPinnedDirectoryNodes(nodeMap, keys);
     const groupIds = new Set((state && state.mdNodes || [])
       .filter((node) => node && node.subtype === 'card-group').map((node) => normalizeText(node.id)));
     pinnedNodes.forEach((node) => {
@@ -4734,7 +4846,7 @@
       const kind = normalizeText(target.kind);
       const pinKind = kind === 'md-node' && (target.subtype === 'card-group' || node.variant === 'card-group-item')
         ? 'card-group' : kind;
-      if (kind !== 'folder-cluster') snapshot.directPins.add(`${pinKind}:${normalizeText(target.copyId || target.sectionId || target.nodeId || target.edgeId)}`);
+      if (kind !== 'folder-cluster') snapshot.directPins.add(formatDirectPinKey(pinKind, target.copyId || target.sectionId || target.nodeId || target.edgeId));
       if (kind === 'permanent-main') snapshot.permanentMain = true;
       else if (kind === 'permanent-copy') snapshot.permanentCopies.add(normalizeText(target.copyId));
       else if (kind === 'temp-section') snapshot.tempSections.add(normalizeText(target.sectionId));
@@ -4754,6 +4866,9 @@
         if (target.hasPermanentMain) snapshot.permanentMain = true;
       }
     });
+    if (structureKey) {
+      cachedPinnedEntitySnapshotEntry = { structureKey, rawPinned: raw, snapshot };
+    }
     return snapshot;
   }
 
@@ -4822,13 +4937,7 @@
     }
     if (scope.source !== 'directory') return scope;
 
-    const nodesByKey = new Map();
-    const walk = (node) => {
-      if (!node || !node.key) return;
-      nodesByKey.set(node.key, node);
-      (node.children || []).forEach(walk);
-    };
-    buildDirectoryData().forEach(walk);
+    const nodesByKey = buildCurrentDirectoryNodeDataMap(state);
 
     const directoryKey = scope.directoryKey || scope.id;
     let node = nodesByKey.get(directoryKey);
@@ -5046,6 +5155,7 @@
   }
 
   function refreshDirectory(options = {}) {
+    invalidateDirectorySearchCaches();
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
     const miniActionsIdentity = miniActionsPopover && activeMiniActionsTrigger && root.contains(activeMiniActionsTrigger)
@@ -5060,6 +5170,10 @@
       : collectOpenFolderKeys(root);
     const nodes = buildDirectoryData();
     indexDirectoryNodes(nodes, root);
+    const refreshedStructureKey = getDirectoryStructureCacheKey();
+    if (refreshedStructureKey) {
+      cachedDirectoryNodeDataMapEntry = { key: refreshedStructureKey, map: directoryNodeDataMap };
+    }
     const fingerprint = JSON.stringify({
       lang: getLang(),
       nodes: serializeNodesForFingerprint(nodes),
@@ -5170,6 +5284,7 @@
   }
 
   function queueRefresh(options = {}) {
+    invalidateDirectorySearchCaches();
     if (options.force) pendingForceRefresh = true;
     if (options.preferStoredFolderStates) pendingPreferStoredFolderStates = true;
     if (!isSidebarDirectoryVisible()) {

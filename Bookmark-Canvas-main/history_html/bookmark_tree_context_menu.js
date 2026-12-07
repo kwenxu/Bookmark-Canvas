@@ -21696,15 +21696,15 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
     if (action === 'search-scope') {
         const type = target && target.type;
         if (type === 'permanent' || type === 'permanent-copy') {
-            const copyId = target.copyId;
-            const memberIds = ['permanentSection', 'permanent-section'];
-            if (copyId) {
-                memberIds.push(copyId, `permanent-section-copy-${copyId}`);
-            }
+            const copyId = String(target.copyId || '').trim();
+            const memberIds = copyId
+                ? [copyId, `permanent-section-copy-${copyId}`]
+                : ['permanentSection', 'permanent-section'];
             if (typeof window.triggerAreaSearch === 'function') {
                 window.triggerAreaSearch({
                     kind: 'permanent',
                     id: copyId || 'permanentSection',
+                    copyId: copyId || null,
                     memberIds: memberIds
                 });
             }

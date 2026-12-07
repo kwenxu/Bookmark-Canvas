@@ -11105,13 +11105,13 @@ function __readPermanentViewCardStateFromDom(copyId = null) {
     const left = __parsePermanentViewCssPixelValue(leftVal);
     const top = __parsePermanentViewCssPixelValue(topVal);
     if (left === null || top === null) return {};
-    const fallbackWidth = Math.max(300, Math.round(sectionEl.offsetWidth || 0));
-    const fallbackHeight = Math.max(200, Math.round(sectionEl.offsetHeight || 0));
+    const parsedWidth = __parsePermanentViewCssPixelValue(widthVal);
+    const parsedHeight = __parsePermanentViewCssPixelValue(heightVal);
     return __normalizePermanentViewCardState({
         left,
         top,
-        width: widthVal || fallbackWidth,
-        height: heightVal || fallbackHeight
+        width: parsedWidth !== null ? parsedWidth : Math.max(300, Math.round(sectionEl.offsetWidth || 0)),
+        height: parsedHeight !== null ? parsedHeight : Math.max(200, Math.round(sectionEl.offsetHeight || 0))
     });
 }
 
@@ -12654,15 +12654,15 @@ function __ensurePermanentSectionCopyControlsBound() {
             e.stopPropagation();
             const sectionEl = searchBtn.closest('.permanent-bookmark-section') || document.getElementById('permanentSection');
             if (sectionEl) {
-                const copyId = sectionEl.dataset.permanentSectionCopyId || sectionEl.getAttribute('data-permanent-section-copy-id');
-                const memberIds = ['permanentSection', 'permanent-section'];
-                if (copyId) {
-                    memberIds.push(copyId, `permanent-section-copy-${copyId}`);
-                }
+                const copyId = String(sectionEl.dataset.permanentSectionCopyId || sectionEl.getAttribute('data-permanent-section-copy-id') || '').trim();
+                const memberIds = copyId
+                    ? [copyId, `permanent-section-copy-${copyId}`]
+                    : ['permanentSection', 'permanent-section'];
                 if (typeof window.triggerAreaSearch === 'function') {
                     window.triggerAreaSearch({
                         kind: 'permanent',
                         id: copyId || 'permanentSection',
+                        copyId: copyId || null,
                         memberIds: memberIds
                     });
                 }
@@ -46356,14 +46356,14 @@ function maximizeCanvasNode(element, options = {}) {
         let scopeData = null;
         if (element.classList.contains('permanent-bookmark-section')) {
             searchMode = 'bookmark';
-            const copyId = element.dataset.permanentSectionCopyId || element.getAttribute('data-permanent-section-copy-id');
-            const memberIds = ['permanentSection', 'permanent-section'];
-            if (copyId) {
-                memberIds.push(copyId, `permanent-section-copy-${copyId}`);
-            }
+            const copyId = String(element.dataset.permanentSectionCopyId || element.getAttribute('data-permanent-section-copy-id') || '').trim();
+            const memberIds = copyId
+                ? [copyId, `permanent-section-copy-${copyId}`]
+                : ['permanentSection', 'permanent-section'];
             scopeData = {
                 kind: 'permanent',
                 id: copyId || 'permanentSection',
+                copyId: copyId || null,
                 memberIds: memberIds
             };
         } else if (element.classList.contains('temp-canvas-node')) {

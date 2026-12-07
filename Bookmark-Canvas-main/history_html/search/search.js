@@ -337,6 +337,18 @@ function getPermanentDescriptionTextForSearch(copyId = null, snapshotInput = nul
         : '';
 }
 
+function formatPermanentCopyAlphaLabel(value) {
+    const numeric = Number(value);
+    let slot = Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+    let label = '';
+    while (slot > 0) {
+        slot -= 1;
+        label = String.fromCharCode(65 + (slot % 26)) + label;
+        slot = Math.floor(slot / 26);
+    }
+    return label;
+}
+
 /**
  * 根据永久副本的 copyId 或节点对象，精准解析其对应的序号字母标签（#A, #B, #C...）
  */
@@ -360,13 +372,12 @@ function getPermanentCopyLabelForBookmarkSearch(copyIdOrItem, fallbackLabel = ''
 
     try {
         const copies = typeof getPermanentCopyShellsForSearch === 'function' ? getPermanentCopyShellsForSearch() : [];
-        const toAlphaLocal = (num) => (num > 0 ? String.fromCharCode(64 + num) : '');
         const copyIndex = copies.findIndex((copy) => String(copy && copy.copyId || '').trim() === safeCopyId);
         if (copyIndex >= 0) {
             const displayIndex = typeof getPermanentCopySearchDisplayIndex === 'function'
                 ? getPermanentCopySearchDisplayIndex(copies[copyIndex], copyIndex)
                 : (copyIndex + 2);
-            const alpha = toAlphaLocal(displayIndex);
+            const alpha = formatPermanentCopyAlphaLabel(displayIndex);
             if (alpha) return `#${alpha}`;
             return `#Copy${copyIndex + 1}`;
         }
@@ -2487,6 +2498,8 @@ function clearMainSearchInput(options = {}) {
         }
     } catch (_) { }
 
+    window.CanvasSearchFilters?.syncCommand?.('', 'input');
+
     try {
         if (typeof performSearch === 'function') {
             performSearch('');
@@ -3243,6 +3256,7 @@ async function handleSearchInputFocus(e) {
         const q = (input.value || '').trim().toLowerCase();
 
         if (!q) {
+            window.CanvasSearchFilters?.syncCommand?.('', 'input');
             const areaScope = searchUiState && searchUiState.areaSearchScope;
             if (areaScope && areaScope.source !== 'fullscreen') {
                 searchCanvasAndRender('', { source: 'focus' });
@@ -5028,17 +5042,19 @@ function normalizeCanvasUrlForContentKey(url) {
 function getBookmarkItemContentKey(item) {
     if (!item) return '';
     const norm = item.rawItem || item;
-    const isFold = norm.nodeType === 'folder' || norm.type === 'folder' || norm.isFolder === true;
+    const isFold = typeof isSearchResultFolderCandidate === 'function'
+        ? isSearchResultFolderCandidate(item)
+        : (norm.nodeType === 'folder' || norm.type === 'folder' || norm.isFolder === true);
     if (isFold) {
-        const title = String(norm.title || norm.name || norm.id || '').trim().toLowerCase();
+        const title = String(item.title || norm.title || norm.name || norm.id || item.id || '').trim().toLowerCase();
         return `FOLDER::${title}`;
     }
-    const url = normalizeCanvasUrlForContentKey(norm.url);
-    const title = String(norm.title || norm.name || '').trim().toLowerCase();
+    const url = normalizeCanvasUrlForContentKey(item.url || norm.url);
+    const title = String(item.title || norm.title || norm.name || '').trim().toLowerCase();
     if (url) {
         return `BM::${url}::${title}`;
     }
-    return `ID::${norm.id || title}`;
+    return `ID::${norm.id || item.id || title}`;
 }
 
 function getBookmarkItemTagNoteVariantKey(item) {
@@ -5150,11 +5166,23 @@ function unwrapSearchItemsForTempPayload(items, options = {}) {
     const seenContentVariants = (options && options.seenSet) || new Set();
     const result = [];
 
+    const unwrapEntry = (entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        if (entry.source === 'permanent' || entry.source === 'temporary') return entry;
+        if (entry.type === 'bookmark-group' || entry.type === 'domain-group' || (entry.header && Array.isArray(entry.children))) {
+            if (entry.rawItem && (entry.rawItem.type === 'bookmark-group' || entry.rawItem.type === 'domain-group')) {
+                return entry.rawItem;
+            }
+            return entry;
+        }
+        return entry.rawItem || entry;
+    };
+
     const processCandidate = (candidate) => {
         if (!candidate) return;
-        const norm = candidate.rawItem || candidate;
+        const norm = unwrapEntry(candidate);
         if (!norm) return;
-        const isFold = isSearchResultFolderCandidate(candidate);
+        const isFold = isSearchResultFolderCandidate(candidate) || isSearchResultFolderCandidate(norm);
         const isBm = !isFold;
 
         if (!preserveExplicitSelection) {
@@ -5176,7 +5204,8 @@ function unwrapSearchItemsForTempPayload(items, options = {}) {
         result.push(norm);
     };
 
-    for (const item of items) {
+    for (const rawItemEntry of items) {
+        const item = unwrapEntry(rawItemEntry);
         if (!item) continue;
         if (item.type === 'bookmark-group' || item.type === 'domain-group' || (item.header && Array.isArray(item.children))) {
             let subList = [];
@@ -5210,7 +5239,7 @@ function unwrapSearchItemsForTempPayload(items, options = {}) {
             if (subList.length > 0) {
                 let addedSubCount = 0;
                 subList.forEach(sub => {
-                    const normSub = sub && (sub.rawItem || sub);
+                    const normSub = unwrapEntry(sub);
                     if (!normSub) return;
                     processCandidate(normSub);
                     addedSubCount++;
@@ -5617,12 +5646,11 @@ async function collectBookmarkExportTargetContext(targetCountOverride = null, op
                 tempItems.push(domainPayload);
                 continue;
             }
-            const norm = entry.rawItem || entry;
-            const isDomainGroup = norm.type === 'domain-group' || entry.type === 'domain-group';
+            const isDomainGroup = entry.type === 'domain-group' || (entry.rawItem && entry.rawItem.type === 'domain-group');
             if (isDomainGroup) continue;
             const unwrapped = (typeof unwrapSearchItemsForTempPayload === 'function')
-                ? unwrapSearchItemsForTempPayload([norm], { preserveExplicitSelection: true })
-                : [norm];
+                ? unwrapSearchItemsForTempPayload([entry], { preserveExplicitSelection: true })
+                : [entry];
             for (const u of unwrapped) {
                 if (!u) continue;
                 const cKey = (typeof getBookmarkItemContentKey === 'function') ? getBookmarkItemContentKey(u) : (u.url || u.id);
@@ -5654,7 +5682,9 @@ async function collectBookmarkExportTargetContext(targetCountOverride = null, op
         };
         visualRows.forEach((r) => {
             if (!r) return;
-            const srcItem = isTableView ? (r.rawItem || r) : r;
+            const srcItem = isTableView && r.rawItem && (r.rawItem.type === 'bookmark-group' || r.rawItem.type === 'domain-group' || r.rawItem.source === 'permanent' || r.rawItem.source === 'temporary')
+                ? r.rawItem
+                : r;
             if (!srcItem) return;
             rawList.push(srcItem);
             registerLookup(srcItem, r);
@@ -5725,13 +5755,19 @@ function getSearchExportSnapshot() {
         const displayIndex = typeof getPermanentCopySearchDisplayIndex === 'function'
             ? getPermanentCopySearchDisplayIndex(copy, index) : index + 2;
         const numericIndex = Number(displayIndex);
-        let slot = Number.isFinite(numericIndex) && numericIndex > 0 ? Math.floor(numericIndex) : index + 2;
-        let label = '';
-        while (slot > 0) {
-            slot -= 1;
-            label = String.fromCharCode(65 + slot % 26) + label;
-            slot = Math.floor(slot / 26);
-        }
+        const slot = Number.isFinite(numericIndex) && numericIndex > 0 ? Math.floor(numericIndex) : index + 2;
+        const label = typeof formatPermanentCopyAlphaLabel === 'function'
+            ? formatPermanentCopyAlphaLabel(slot)
+            : (() => {
+                let s = slot;
+                let out = '';
+                while (s > 0) {
+                    s -= 1;
+                    out = String.fromCharCode(65 + (s % 26)) + out;
+                    s = Math.floor(s / 26);
+                }
+                return out;
+            })();
         return { copyId: String(copy.copyId), label: `#${label}` };
     });
     const scopeInfo = typeof getCanvasBookmarkBrowseScopeForFiltering === 'function'
@@ -5746,7 +5782,7 @@ function getSearchExportSnapshot() {
         directoryKey: String(activeScope.directoryKey || ''),
         copyId: String(activeScope.copyId || ''),
         memberIds: Array.isArray(activeScope.memberIds) ? activeScope.memberIds.slice() : [],
-        rectSnapshot: activeScope.rectSnapshot ? structuredClone(activeScope.rectSnapshot) : null
+        rectSnapshot: activeScope.rectSnapshot ? Object.assign({}, activeScope.rectSnapshot) : null
     } : null;
     return { pinned, permanentCopies, scope,
         visitIndex: window.CanvasSearchFilters?.countIndex?.() || null,
@@ -5762,38 +5798,87 @@ function getSearchExportScopeLabel(snapshot, isZh) {
         ? (isZh ? '置顶' : 'Pinned') : scope.id || scope.kind)).replace(/\s+/g, ' ').trim();
 }
 
+function formatSearchLocationText(label, title, source, isZh = (typeof currentLang !== 'undefined' ? currentLang : 'zh_CN') === 'zh_CN') {
+    const cleanLabel = String(label || '').trim();
+    let cleanTitle = String(title || '').trim();
+    if (!cleanTitle && source === 'permanent') {
+        cleanTitle = isZh ? '永久栏目' : 'Permanent';
+    }
+    if (cleanLabel && cleanTitle) {
+        if (cleanTitle.startsWith(cleanLabel)) return cleanTitle;
+        const stripped = cleanTitle.endsWith(cleanLabel)
+            ? cleanTitle.slice(0, cleanTitle.length - cleanLabel.length).trim()
+            : cleanTitle;
+        return stripped ? `${cleanLabel} ${stripped}` : cleanLabel;
+    }
+    return cleanLabel || cleanTitle;
+}
+
 function extractSearchItemLocationDetails(entry, exportSnapshot = getSearchExportSnapshot()) {
+    const isZh = (typeof currentLang !== 'undefined' ? currentLang : 'zh_CN') === 'zh_CN';
     const raw = entry && (entry.rawItem || entry);
-    let locations = entry && Array.isArray(entry.locations) && entry.locations.length
-        ? entry.locations : (raw && Array.isArray(raw.locations) ? raw.locations : []);
+    const filterCarrier = (entry && Array.isArray(entry._searchAllowedCopyIds)) ? entry : raw;
+    const explicitLocations = entry && Array.isArray(entry.locations) && entry.locations.length
+        ? entry.locations : (raw && Array.isArray(raw.locations) && raw.locations.length ? raw.locations : null);
+    const hadExplicitLocations = !!explicitLocations;
+    let locations = explicitLocations || [];
     if (!locations.length && raw && (raw.source === 'permanent' || raw.source === 'temporary')) {
-        locations = [{
-            source: raw.source, sectionId: raw.sectionId, copyId: raw.copyId,
-            label: raw.sectionLabel || (raw.source === 'permanent' ? '#A' : ''), title: raw.sectionTitle
-        }];
+        if (raw.source === 'permanent') {
+            if (!window.CanvasSearchFilters || window.CanvasSearchFilters.locationAllowed(filterCarrier, '')) {
+                locations.push({
+                    source: 'permanent', sectionId: raw.sectionId, copyId: null,
+                    label: '#A', title: raw.sectionTitle
+                });
+            }
+            if (exportSnapshot && Array.isArray(exportSnapshot.permanentCopies)) {
+                exportSnapshot.permanentCopies.forEach(copy => {
+                    if (window.CanvasSearchFilters && !window.CanvasSearchFilters.locationAllowed(filterCarrier, copy.copyId)) return;
+                    locations.push({
+                        source: 'permanent', sectionId: null, copyId: copy.copyId,
+                        label: copy.label, title: ''
+                    });
+                });
+            }
+            if (!locations.length && raw.copyId && (!window.CanvasSearchFilters || window.CanvasSearchFilters.locationAllowed(filterCarrier, raw.copyId))) {
+                locations.push({
+                    source: 'permanent', sectionId: null, copyId: raw.copyId,
+                    label: raw.sectionLabel || raw.label || `#${raw.copyId}`, title: raw.sectionTitle
+                });
+            }
+        } else {
+            locations = [{
+                source: raw.source, sectionId: raw.sectionId, copyId: raw.copyId,
+                label: raw.sectionLabel || '', title: raw.sectionTitle
+            }];
+        }
     }
     const details = [];
     const seen = new Set();
+    const pinned = exportSnapshot && exportSnapshot.pinned;
     const append = (location) => {
         const source = String(location.source || 'temporary');
         const copyId = String(location.copyId || '').trim();
         const sectionId = String(location.sectionId || '').trim();
         const isCopy = copyId && copyId !== 'null';
-        const text = extractSearchItemLocationsSummary({ locations: [location] })[0] || '';
+        if (source === 'permanent' && filterCarrier && window.CanvasSearchFilters && !window.CanvasSearchFilters.locationAllowed(filterCarrier, isCopy ? copyId : '')) return;
+        const text = formatSearchLocationText(location.label, location.title, source, isZh);
         const key = `${source}:${source === 'permanent' ? (isCopy ? copyId : 'main') : sectionId}:${text}`;
         if (!text || seen.has(key)) return;
         seen.add(key);
-        const pinned = exportSnapshot.pinned;
-        const directoryPinned = !!(pinned && (source === 'permanent'
-            ? (isCopy ? pinned.permanentCopies.has(copyId) : pinned.permanentMain)
-            : pinned.tempSections.has(sectionId)));
+        const pinKind = source === 'permanent' ? (isCopy ? 'permanent-copy' : 'permanent-main') : 'temp-section';
+        const pinId = source === 'permanent' ? (isCopy ? copyId : '') : sectionId;
+        const directoryPinned = !!(pinned && (typeof pinned.isPinned === 'function'
+            ? pinned.isPinned(pinKind, pinId, false)
+            : (source === 'permanent'
+                ? (isCopy ? pinned.permanentCopies.has(copyId) : pinned.permanentMain)
+                : pinned.tempSections.has(sectionId))));
         details.push({ source, sectionId: source === 'permanent' ? null : sectionId || null,
             copyId: source === 'permanent' && isCopy ? copyId : null, text, directoryPinned });
     };
     locations.forEach(location => {
         if (!location) return;
         append(location);
-        if (location.source === 'permanent' && (!location.copyId || location.copyId === 'null')) {
+        if (!hadExplicitLocations && location.source === 'permanent' && (!location.copyId || location.copyId === 'null') && exportSnapshot && Array.isArray(exportSnapshot.permanentCopies)) {
             exportSnapshot.permanentCopies.forEach(copy => append({
                 ...location, copyId: copy.copyId, label: copy.label, title: ''
             }));
@@ -5814,24 +5899,9 @@ function extractSearchItemLocationsSummary(entry, options = {}) {
         : (raw && Array.isArray(raw.locations) && raw.locations.length ? raw.locations : []);
     const seen = new Set();
     const out = [];
-    const formatLocText = (label, title, source) => {
-        const cleanLabel = String(label || '').trim();
-        let cleanTitle = String(title || '').trim();
-        if (!cleanTitle && source === 'permanent') {
-            cleanTitle = isZh ? '永久栏目' : 'Permanent';
-        }
-        if (cleanLabel && cleanTitle) {
-            if (cleanTitle.startsWith(cleanLabel)) return cleanTitle;
-            const stripped = cleanTitle.endsWith(cleanLabel)
-                ? cleanTitle.slice(0, cleanTitle.length - cleanLabel.length).trim()
-                : cleanTitle;
-            return stripped ? `${cleanLabel} ${stripped}` : cleanLabel;
-        }
-        return cleanLabel || cleanTitle;
-    };
     locs.forEach((loc) => {
         if (!loc) return;
-        const text = formatLocText(loc.label, loc.title, loc.source);
+        const text = formatSearchLocationText(loc.label, loc.title, loc.source, isZh);
         if (text && !seen.has(text)) {
             seen.add(text);
             out.push(text);
@@ -5839,10 +5909,10 @@ function extractSearchItemLocationsSummary(entry, options = {}) {
     });
     if (!out.length && raw) {
         if (raw.source === 'temporary') {
-            const fallback = formatLocText(raw.sectionLabel, raw.sectionTitle, 'temporary');
+            const fallback = formatSearchLocationText(raw.sectionLabel, raw.sectionTitle, 'temporary', isZh);
             if (fallback) out.push(fallback);
         } else if (raw.source === 'permanent') {
-            const fallback = formatLocText(raw.sectionLabel || '#A', raw.sectionTitle, 'permanent');
+            const fallback = formatSearchLocationText(raw.sectionLabel || '#A', raw.sectionTitle, 'permanent', isZh);
             if (fallback) out.push(fallback);
         }
     }
@@ -6037,68 +6107,84 @@ function extractSearchItemMetadataSnapshot(entry, fallbackEntry = null, options 
     const src = fallbackEntry || entry;
     const raw = (src && src.rawItem) ? src.rawItem : src;
     const isZh = (typeof currentLang !== 'undefined' ? currentLang : 'zh_CN') === 'zh_CN';
+    const fieldsSet = (options && options.fieldsSet instanceof Set) ? options.fieldsSet : null;
+    const needLocations = !fieldsSet || fieldsSet.has('locations');
+    const needPath = !fieldsSet || fieldsSet.has('path');
+    const needDateAdded = !fieldsSet || fieldsSet.has('dateAdded');
+    const needVisitStats = !fieldsSet || fieldsSet.has('lastVisitTime') || fieldsSet.has('visitCount');
 
-    const locations = extractSearchItemLocationsSummary(src, options);
-    const path = extractSearchItemPathSummary(src);
+    const locations = needLocations ? extractSearchItemLocationsSummary(src, options) : [];
+    const path = needPath ? extractSearchItemPathSummary(src) : '';
 
-    let dateAddedTs = Number((src && src.dateAdded) || (raw && raw.dateAdded) || 0) || 0;
-    let dateAddedText = String((src && src.dateAddedText) || '').trim();
-    const isDomainEntry = !!(
-        (src && src.type === 'domain-group')
-        || (raw && raw.type === 'domain-group')
-    );
-    if (!isDomainEntry && typeof getBookmarkItemCreationTimesList === 'function') {
-        try {
-            const timesList = getBookmarkItemCreationTimesList(raw || src) || [];
-            const uniqueTexts = [];
-            const seenTimes = new Set();
-            timesList.forEach((t) => {
-                if (!t) return;
-                const ts = Number(t.timestamp || 0);
-                if (!dateAddedTs && ts > 0) dateAddedTs = ts;
-                const txt = String(t.text || '').trim();
-                if (txt && !seenTimes.has(txt)) {
-                    seenTimes.add(txt);
-                    uniqueTexts.push(txt);
+    let dateAddedTs = 0;
+    let dateAddedText = '';
+    if (needDateAdded) {
+        dateAddedTs = Number((src && src.dateAdded) || (raw && raw.dateAdded) || 0) || 0;
+        dateAddedText = String((src && src.dateAddedText) || '').trim();
+        const isDomainEntry = !!(
+            (src && src.type === 'domain-group')
+            || (raw && raw.type === 'domain-group')
+        );
+        if (!isDomainEntry && typeof getBookmarkItemCreationTimesList === 'function') {
+            try {
+                const timesList = getBookmarkItemCreationTimesList(raw || src) || [];
+                const uniqueTexts = [];
+                const seenTimes = new Set();
+                timesList.forEach((t) => {
+                    if (!t) return;
+                    const ts = Number(t.timestamp || 0);
+                    if (!dateAddedTs && ts > 0) dateAddedTs = ts;
+                    const txt = String(t.text || '').trim();
+                    if (txt && !seenTimes.has(txt)) {
+                        seenTimes.add(txt);
+                        uniqueTexts.push(txt);
+                    }
+                });
+                if (uniqueTexts.length > 2) {
+                    dateAddedText = `${uniqueTexts.slice(0, 2).join(', ')} ${isZh ? `等共 ${uniqueTexts.length} 个` : `(${uniqueTexts.length} total)`}`;
+                } else if (uniqueTexts.length > 0) {
+                    dateAddedText = uniqueTexts.join(', ');
                 }
-            });
-            if (uniqueTexts.length > 2) {
-                dateAddedText = `${uniqueTexts.slice(0, 2).join(', ')} ${isZh ? `等共 ${uniqueTexts.length} 个` : `(${uniqueTexts.length} total)`}`;
-            } else if (uniqueTexts.length > 0) {
-                dateAddedText = uniqueTexts.join(', ');
-            }
-        } catch (_) { }
-    }
-    if (!dateAddedText || !dateAddedTs) {
-        const info = (typeof getBookmarkItemCreationTime === 'function') ? getBookmarkItemCreationTime(raw || src) : { timestamp: 0, text: '' };
-        if (!dateAddedTs && info && info.timestamp) dateAddedTs = Number(info.timestamp) || 0;
-        if (!dateAddedText && info && info.text) dateAddedText = info.text;
-        if (!dateAddedTs && typeof getItemOrFolderTimestamp === 'function') {
-            const fallbackTs = getItemOrFolderTimestamp(raw || src);
-            if (fallbackTs > 0) {
-                dateAddedTs = fallbackTs;
-                if (!dateAddedText && typeof formatCanvasLastVisitTime === 'function') {
-                    dateAddedText = formatCanvasLastVisitTime(fallbackTs, { isZh });
+            } catch (_) { }
+        }
+        if (!dateAddedText || !dateAddedTs) {
+            const info = (typeof getBookmarkItemCreationTime === 'function') ? getBookmarkItemCreationTime(raw || src) : { timestamp: 0, text: '' };
+            if (!dateAddedTs && info && info.timestamp) dateAddedTs = Number(info.timestamp) || 0;
+            if (!dateAddedText && info && info.text) dateAddedText = info.text;
+            if (!dateAddedTs && typeof getItemOrFolderTimestamp === 'function') {
+                const fallbackTs = getItemOrFolderTimestamp(raw || src);
+                if (fallbackTs > 0) {
+                    dateAddedTs = fallbackTs;
+                    if (!dateAddedText && typeof formatCanvasLastVisitTime === 'function') {
+                        dateAddedText = formatCanvasLastVisitTime(fallbackTs, { isZh });
+                    }
                 }
             }
         }
     }
 
-    let visitCount = Number(
-        (src && src.visitCount !== undefined) ? src.visitCount : ((raw && raw.visitCount !== undefined) ? raw.visitCount : NaN)
-    );
-    let lastVisitTime = Number(
-        (src && src.lastVisitTime !== undefined) ? src.lastVisitTime : ((raw && raw.lastVisitTime !== undefined) ? raw.lastVisitTime : NaN)
-    );
-    if (!Number.isFinite(visitCount) || !Number.isFinite(lastVisitTime)) {
-        const stats = options.exportSnapshot?.visitIndex && window.HistoryStatsService
-            ? window.HistoryStatsService.getBookmarkStatsFromIndex(raw || src, options.exportSnapshot.visitIndex)
-            : (typeof getCanvasBookmarkVisitStats === 'function') ? getCanvasBookmarkVisitStats(raw || src) : { visitCount: 0, lastVisitTime: 0 };
-        if (!Number.isFinite(visitCount)) visitCount = Number(stats.visitCount || 0);
-        if (!Number.isFinite(lastVisitTime)) lastVisitTime = Number(stats.lastVisitTime || 0);
+    let visitCount = 0;
+    let lastVisitTime = 0;
+    let lastVisitTimeText = '';
+    if (needVisitStats) {
+        visitCount = Number(
+            (src && src.visitCount !== undefined) ? src.visitCount : ((raw && raw.visitCount !== undefined) ? raw.visitCount : NaN)
+        );
+        lastVisitTime = Number(
+            (src && src.lastVisitTime !== undefined) ? src.lastVisitTime : ((raw && raw.lastVisitTime !== undefined) ? raw.lastVisitTime : NaN)
+        );
+        if (!Number.isFinite(visitCount) || !Number.isFinite(lastVisitTime)) {
+            const stats = options.exportSnapshot?.visitIndex && window.HistoryStatsService
+                ? window.HistoryStatsService.getBookmarkStatsFromIndex(raw || src, options.exportSnapshot.visitIndex)
+                : (typeof getCanvasBookmarkVisitStats === 'function') ? getCanvasBookmarkVisitStats(raw || src) : { visitCount: 0, lastVisitTime: 0 };
+            if (!Number.isFinite(visitCount)) visitCount = Number(stats.visitCount || 0);
+            if (!Number.isFinite(lastVisitTime)) lastVisitTime = Number(stats.lastVisitTime || 0);
+        }
+        lastVisitTimeText = (!fieldsSet || fieldsSet.has('lastVisitTime'))
+            ? (String((src && src.lastVisitTimeText) || '').trim()
+                || (lastVisitTime > 0 && typeof formatCanvasLastVisitTime === 'function' ? formatCanvasLastVisitTime(lastVisitTime, { isZh }) : ''))
+            : '';
     }
-    const lastVisitTimeText = String((src && src.lastVisitTimeText) || '').trim()
-        || (lastVisitTime > 0 && typeof formatCanvasLastVisitTime === 'function' ? formatCanvasLastVisitTime(lastVisitTime, { isZh }) : '');
 
     const url = String(
         (src && src.url)
@@ -6182,6 +6268,32 @@ function formatTableRowCellPlainText(rowData, field, isZh, options = {}) {
             const locs = extractSearchItemLocationsSummary(rowData, { includePin: true, exportSnapshot: options.exportSnapshot });
             return locs.length ? locs.join(', ') : '-';
         }
+        case 'pinned': {
+            const pinnedSnap = (options && options.exportSnapshot && options.exportSnapshot.pinned)
+                || (typeof getSearchExportSnapshot === 'function' ? (getSearchExportSnapshot() || {}).pinned : null)
+                || (typeof canvasSearchPinnedSnapshot !== 'undefined' ? canvasSearchPinnedSnapshot : null);
+            let target = (typeof getCanvasSearchPinTarget === 'function') ? getCanvasSearchPinTarget(raw) : null;
+            if (!target && raw && raw.type && raw.type !== 'group-result' && raw.id !== 'group-aggregation-result' && !Array.isArray(raw.targetIds)) {
+                const rawId = String(raw.id || '').trim();
+                if (raw.type === 'permanent-section') {
+                    const cId = String(raw.copyId || '').trim();
+                    target = (cId && cId !== 'null') ? { kind: 'permanent-copy', id: cId } : { kind: 'permanent-main', id: '' };
+                } else if (raw.type === 'temp-section') {
+                    target = { kind: 'temp-section', id: String(raw.sectionId || rawId) };
+                } else if (raw.type === 'group' || raw.subtype === 'card-group') {
+                    target = { kind: 'card-group', id: rawId };
+                } else if (raw.type === 'md-node') {
+                    target = { kind: 'md-node', id: rawId };
+                } else if (raw.type === 'edge') {
+                    target = { kind: 'edge', id: rawId };
+                }
+            }
+            if (!target || !pinnedSnap) return '-';
+            const isPinned = typeof pinnedSnap.isPinned === 'function'
+                ? pinnedSnap.isPinned(target.kind, target.id, true)
+                : !!(pinnedSnap.directPins && pinnedSnap.directPins.has(`${target.kind}:${String(target.id || '')}`));
+            return isPinned ? '📌' : '-';
+        }
         case 'path':
             return extractSearchItemPathSummary(rowData) || '-';
         case 'tags':
@@ -6222,11 +6334,12 @@ function buildSearchTableMarkdown(visualRows, isZh, options = {}) {
     const rows = Array.isArray(visualRows) ? visualRows : [];
     const useHtmlColor = (options && options.htmlColor !== undefined) ? !!options.htmlColor : getSearchExportMdHtmlColorEnabled();
     const needsMeta = cols.some(c => c.field === 'dateAdded' || c.field === 'lastVisitTime');
+    const metaFieldsSet = needsMeta ? new Set(cols.filter(c => c.field === 'dateAdded' || c.field === 'lastVisitTime').map(c => c.field)) : null;
     const headerLines = buildSearchMarkdownHeaderLines({ ...options, exportSnapshot }, isZh, rows.length);
     const headerLine = `| ${cols.map(c => escapeMarkdownTableCellText(c.title)).join(' | ')} |`;
     const sepLine = `| ${cols.map(() => '---').join(' | ')} |`;
     const bodyLines = rows.map((row) => {
-        const metaSnapshot = needsMeta ? extractSearchItemMetadataSnapshot(row) : null;
+        const metaSnapshot = needsMeta ? extractSearchItemMetadataSnapshot(row, null, { exportSnapshot, fieldsSet: metaFieldsSet }) : null;
         return `| ${cols.map(c => escapeMarkdownTableCellText(formatTableRowCellPlainText(row, c.field, isZh, { htmlColor: useHtmlColor, metaSnapshot, exportSnapshot }))).join(' | ')} |`;
     });
     return [...headerLines, headerLine, sepLine, ...bodyLines].join('\n');
@@ -6338,11 +6451,12 @@ function buildSearchTableCsv(visualRows, isZh, options = {}) {
     });
 
     const needsMeta = cols.some(c => c.field === 'dateAdded' || c.field === 'lastVisitTime');
+    const metaFieldsSet = needsMeta ? new Set(cols.filter(c => c.field === 'dateAdded' || c.field === 'lastVisitTime').map(c => c.field)) : null;
     const headerCells = cols.map(c => c.title);
     if (scopeLabel) headerCells.push(isZh ? '搜索范围' : 'Search Scope');
     const headerLine = headerCells.map(escapeCsvCellText).join(',');
     const bodyLines = rows.map((row) => {
-        const metaSnapshot = needsMeta ? extractSearchItemMetadataSnapshot(row) : null;
+        const metaSnapshot = needsMeta ? extractSearchItemMetadataSnapshot(row, null, { exportSnapshot, fieldsSet: metaFieldsSet }) : null;
         const cells = cols.map(c => formatTableRowCellCsvText(row, c.field, isZh, { metaSnapshot, exportSnapshot }));
         if (scopeLabel) cells.push(scopeLabel);
         return cells.map(escapeCsvCellText).join(',');
@@ -6374,8 +6488,8 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
     const singleTypeLabel = (!isMixedTypes && presentKinds.size === 1) ? kindDisplayLabel(Array.from(presentKinds)[0]) : '';
     lines.push(...buildSearchMarkdownHeaderLines({ ...options, exportSnapshot }, isZh, list.length, singleTypeLabel));
 
-    const appendDetailLines = (entry) => {
-        const snap = extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot });
+    const appendDetailLines = (entry, precomputedSnap = null) => {
+        const snap = precomputedSnap || extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot, fieldsSet });
         if (fieldsSet.has('locations') && snap.locations.length) {
             lines.push(`   - ${isZh ? '位置' : 'Locations'}: ${snap.locations.join(', ')}`);
         }
@@ -6422,7 +6536,7 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
                 lines.push(`${counter}. ${titleLine}`);
             }
 
-            const snap = extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot });
+            const snap = extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot, fieldsSet });
             if (fieldsSet.has('locations') && snap.locations.length) {
                 lines.push(`   - ${isZh ? '位置' : 'Locations'}: ${snap.locations.join(', ')}`);
             }
@@ -6455,7 +6569,7 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
         const rawTitle = String(norm.title || entry.title || norm.url || entry.url || (isZh ? '未命名条目' : 'Untitled')).trim();
         const tagStr = extractSearchItemTagsSummary(entry, { htmlColor: useHtmlColor, isZh });
         const noteText = extractSearchItemNotesSummary(entry, { htmlColor: useHtmlColor, isZh });
-        const snap = extractSearchItemMetadataSnapshot(entry);
+        const snap = extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot, fieldsSet });
 
         const titleUrl = (!isFold && fieldsSet.has('url') && snap.url) ? snap.url : '';
         const titleLine = formatSearchItemMarkdownTitleWithNoteColor(entry, escapeMarkdownLinkTitleText(rawTitle), titleUrl, isFold, useHtmlColor, true);
@@ -6473,7 +6587,7 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
         if (noteText) {
             lines.push(`   - ${isZh ? '备注' : 'Note'}: ${noteText}`);
         }
-        appendDetailLines(entry);
+        appendDetailLines(entry, snap);
         counter += 1;
     });
 
@@ -6481,8 +6595,8 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
 }
 
 function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta, jsonFieldsSet, exportSnapshot = getSearchExportSnapshot()) {
-    if (!payload || !includeSearchMeta || !metaEntry) return;
-    const snap = extractSearchItemMetadataSnapshot(metaEntry, null, { exportSnapshot });
+    if (!payload || !includeSearchMeta || !metaEntry || !jsonFieldsSet || !jsonFieldsSet.size) return;
+    const snap = extractSearchItemMetadataSnapshot(metaEntry, null, { exportSnapshot, fieldsSet: jsonFieldsSet });
     if (jsonFieldsSet.has('dateAdded') && snap.dateAdded > 0) {
         payload.dateAdded = snap.dateAdded;
     }
@@ -6566,16 +6680,19 @@ async function buildSearchExportJsonProtocol(context) {
         if (!item) continue;
 
         if (item.type === 'folder' && Array.isArray(item.children)) {
+            const sourceFolder = (!item.__alreadyPruned && window.CanvasSearchFilters)
+                ? window.CanvasSearchFilters.prunePayload(item, { ...item, source: item.source || 'temporary' }, filterSnapshot)
+                : item;
             const folderCopy = {
-                title: item.title,
+                title: sourceFolder.title,
                 url: '',
                 type: 'folder',
-                children: item.children
+                children: sourceFolder.children
             };
-            if (Array.isArray(item.tags) && item.tags.length) folderCopy.tags = item.tags;
-            if (item.note) {
-                folderCopy.note = item.note;
-                folderCopy.noteColor = item.noteColor || NOTE_COLOR_DEFAULT;
+            if (Array.isArray(sourceFolder.tags) && sourceFolder.tags.length) folderCopy.tags = sourceFolder.tags;
+            if (sourceFolder.note) {
+                folderCopy.note = sourceFolder.note;
+                folderCopy.noteColor = sourceFolder.noteColor || NOTE_COLOR_DEFAULT;
             }
             attachSearchMetaToJsonPayloadItem(folderCopy, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet, exportSnapshot);
             payloadItems.push(folderCopy);
@@ -11769,13 +11886,13 @@ function getCanvasFullscreenAreaSearchScopeFromElement(element) {
         const copyId = element.dataset
             ? String(element.dataset.permanentSectionCopyId || element.getAttribute('data-permanent-section-copy-id') || '').trim()
             : '';
-        const memberIds = ['permanentSection', 'permanent-section'];
-        if (copyId) {
-            memberIds.push(copyId, `permanent-section-copy-${copyId}`);
-        }
+        const memberIds = copyId
+            ? [copyId, `permanent-section-copy-${copyId}`]
+            : ['permanentSection', 'permanent-section'];
         return {
             kind: 'permanent',
             id: copyId || 'permanentSection',
+            copyId: copyId || null,
             memberIds
         };
     }
@@ -11828,6 +11945,7 @@ function syncFullscreenAreaSearchWithActiveMode() {
             const nextScope = {
                 kind: scopeData.kind,
                 id: scopeData.id || null,
+                copyId: scopeData.copyId || null,
                 label: String(scopeData.label || '').trim(),
                 source: 'fullscreen',
                 memberIds: Array.isArray(scopeData.memberIds) ? scopeData.memberIds : [],
@@ -18787,7 +18905,7 @@ function buildCanvasBookmarkGroupedResultsFromModel(groups, options = {}) {
     const liveCopies = (typeof getPermanentCopyShellsForSearch === 'function')
         ? getPermanentCopyShellsForSearch()
         : [];
-    const toAlphaLocal = (num) => (num > 0 ? String.fromCharCode(64 + num) : '');
+    const toAlphaLocal = (num) => formatPermanentCopyAlphaLabel(num);
 
     for (const g of sourceGroups) {
         if (!g || !g.header) continue;
@@ -20456,6 +20574,7 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
     searchUiState._historyStatsUnavailable = false;
     const trimmedQuery = String(query).trim();
     if (searchUiState.literalModeQuery && searchUiState.literalModeQuery !== trimmedQuery.toLowerCase()) searchUiState.literalModeQuery = null;
+    if (window.CanvasSearchFilters) window.CanvasSearchFilters.syncCommand(trimmedQuery, triggerSource);
     if (!trimmedQuery) {
         const hasAreaScope = !!(searchUiState && searchUiState.areaSearchScope);
         searchUiState.query = '';
@@ -21875,6 +21994,7 @@ function buildCanvasDomainDisplayResultsForQuery(query, scopeInput = null) {
                 sectionLabel: child.sectionLabel || '',
                 sectionSource: child.sectionSource || '',
                 copyId: child.copyId || null,
+                ...(Array.isArray(child._searchAllowedCopyIds) ? { _searchAllowedCopyIds: child._searchAllowedCopyIds } : {}),
                 parentPath: child.parentPath || child.namedPath || '',
                 namedPath: child.namedPath || child.parentPath || '',
                 dateAdded: (typeof child.dateAdded !== 'undefined' && child.dateAdded !== null) ? child.dateAdded : null,
@@ -21989,6 +22109,11 @@ function countTotalBookmarksInPayload(items) {
         if (!item) continue;
         if (item.type === 'folder' && Array.isArray(item.children)) {
             count += countTotalBookmarksInPayload(item.children);
+        } else if (item.nodeType === 'folder' && item.rawItem && Array.isArray(item.rawItem.children)) {
+            const tree = window.CanvasSearchFilters?.pruneTree ? window.CanvasSearchFilters.pruneTree(item.rawItem, item) : item.rawItem;
+            count += countTotalBookmarksInPayload(tree?.children || []);
+        } else if (!item.url && Array.isArray(item.children)) {
+            count += countTotalBookmarksInPayload(item.children);
         } else {
             count += 1;
         }
@@ -22038,7 +22163,7 @@ async function buildDomainGroupFolderPayload(item, isZh) {
     const seenFullKeys = new Set();
     const dedupedList = [];
     for (const b of subList) {
-        const normBm = b && (b.rawItem || b);
+        const normBm = (b && (b.source === 'permanent' || b.source === 'temporary')) ? b : (b && (b.rawItem || b));
         if (!normBm) continue;
         const cKey = (typeof getBookmarkItemContentKey === 'function') ? getBookmarkItemContentKey(normBm) : (normBm.url || normBm.id);
         const vKey = (typeof getBookmarkItemTagNoteVariantKey === 'function') ? getBookmarkItemTagNoteVariantKey(normBm) : '';
@@ -22069,6 +22194,7 @@ async function buildDomainGroupFolderPayload(item, isZh) {
             title: domainKey,
             url: '',
             type: 'folder',
+            __alreadyPruned: true,
             children: children
         };
     }
@@ -22094,6 +22220,7 @@ async function buildDomainGroupFolderPayload(item, isZh) {
             title: domainKey,
             url: '',
             type: 'folder',
+            __alreadyPruned: true,
             children: children
         };
     }
@@ -22107,6 +22234,7 @@ async function buildDomainGroupFolderPayload(item, isZh) {
                 title: domainKey,
                 url: '',
                 type: 'folder',
+                __alreadyPruned: true,
                 children: single.children || []
             };
         }
@@ -22116,6 +22244,7 @@ async function buildDomainGroupFolderPayload(item, isZh) {
         title: domainKey,
         url: '',
         type: 'folder',
+        __alreadyPruned: true,
         children: subdomainFolders
     };
 }
@@ -22192,6 +22321,7 @@ function getCanvasSearchPinTarget(item) {
 function isCanvasSearchTargetPinned(kind, id, direct = false) {
     const snapshot = canvasSearchPinnedSnapshot;
     if (!snapshot) return false;
+    if (typeof snapshot.isPinned === 'function') return snapshot.isPinned(kind, id, direct);
     if (direct && snapshot.directPins) return snapshot.directPins.has(`${kind}:${String(id || '')}`);
     if (kind === 'permanent-main') return snapshot.permanentMain === true;
     const fields = {
@@ -22208,7 +22338,7 @@ function renderCanvasSearchLocationPinHtml(location) {
     const kind = isPermanent ? (copyId && copyId !== 'null' ? 'permanent-copy' : 'permanent-main') : 'temp-section';
     const id = isPermanent ? (kind === 'permanent-copy' ? copyId : '') : String(location.sectionId || '');
     const pinned = isCanvasSearchTargetPinned(kind, id);
-    const label = currentLang === 'en' ? 'Pinned location' : '已置顶的位置';
+    const label = (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'Pinned location' : '已置顶的位置';
     return `<span class="canvas-search-location-pin" data-pin-kind="${kind}" data-pin-id="${escapeHtml(id)}"${pinned ? '' : ' hidden'} role="img" aria-label="${label}"><i class="fas fa-thumbtack" aria-hidden="true"></i></span>`;
 }
 
@@ -22369,7 +22499,7 @@ function renderCanvasBookmarkLocationsHtml(item, options = {}) {
             const clickAttrBase = `data-loc-id="${escapeHtml(String(loc.id || ''))}" data-loc-source="permanent"`;
             copyBadges.push(makeChip(`${renderCanvasSearchLocationPinHtml({ source: 'permanent' })}#A`, '#059669', `${clickAttrBase} data-copy-id="null"`, '', isZh ? '永久栏目 #A' : 'Permanent #A'));
 
-            const toAlphaLocal = (num) => (num > 0 ? String.fromCharCode(64 + num) : '');
+            const toAlphaLocal = (num) => formatPermanentCopyAlphaLabel(num);
             copies.forEach((c, idx) => {
                 const copyId = String(c && c.copyId || '').trim();
                 if (!copyId) return;
@@ -23053,10 +23183,10 @@ function bindCanvasTabulatorTopScrollbarEvents() {
 function syncCanvasTabulatorRightScrollbarLayout() {
     const rightScroll = document.getElementById('canvasTabulatorRightScrollbar');
     const tableContainer = document.getElementById('canvasSearchTabulatorTable');
-    if (!rightScroll || !tableContainer) return;
+    if (!rightScroll || !tableContainer) return 0;
 
     const holder = tableContainer.querySelector('.tabulator-tableholder');
-    if (!holder) return;
+    if (!holder) return 0;
 
     const wrapper = rightScroll.parentElement;
     if (wrapper) {
@@ -23068,7 +23198,9 @@ function syncCanvasTabulatorRightScrollbarLayout() {
         if (height > 0) {
             rightScroll.style.height = `${height}px`;
         }
+        return height;
     }
+    return 0;
 }
 
 let canvasTabulatorRightScrollRaf = null;
@@ -23077,7 +23209,9 @@ let canvasTabulatorRightScrollRaf = null;
  * 同步表格右侧的垂直滚动滑块与 Tabulator 内部真实滚动高度（单向驱动，rAF节流，解耦零卡顿）
  */
 function syncCanvasTabulatorRightScrollbar(immediate = false) {
-    if (immediate) syncCanvasTabulatorEmptyGrid();
+    if (immediate && typeof scheduleCanvasTabulatorEmptyGrid === 'function') {
+        scheduleCanvasTabulatorEmptyGrid();
+    }
     const rightScroll = document.getElementById('canvasTabulatorRightScrollbar');
     const thumb = document.getElementById('canvasTabulatorRightScrollbarThumb');
     const tableContainer = document.getElementById('canvasSearchTabulatorTable');
@@ -23091,21 +23225,21 @@ function syncCanvasTabulatorRightScrollbar(immediate = false) {
     const clientH = holder.clientHeight;
 
     if (scrollH > clientH + 2) {
-        if (rightScroll.style.display !== 'block') {
-            rightScroll.style.display = 'block';
-        }
-
-        const updateThumb = () => {
+        const updateThumb = (knownTrackH = 0, knownScrollTop = null) => {
             canvasTabulatorRightScrollRaf = null;
             if (!thumb) return;
-            if (!rightScroll.style.height || rightScroll.clientHeight <= 0) {
-                syncCanvasTabulatorRightScrollbarLayout();
+            const scrollTop = knownScrollTop !== null ? knownScrollTop : holder.scrollTop;
+            let trackH = knownTrackH;
+            if (!(trackH > 0)) {
+                trackH = (!rightScroll.style.height || rightScroll.clientHeight <= 0)
+                    ? syncCanvasTabulatorRightScrollbarLayout()
+                    : rightScroll.clientHeight;
             }
-            const trackH = rightScroll.clientHeight || clientH;
+            if (!(trackH > 0)) trackH = clientH;
             const thumbH = Math.max(28, Math.round((clientH / scrollH) * trackH));
             const maxThumbTop = Math.max(1, trackH - thumbH);
             const maxScrollTop = Math.max(1, scrollH - clientH);
-            const thumbTop = Math.round((holder.scrollTop / maxScrollTop) * maxThumbTop);
+            const thumbTop = Math.round((scrollTop / maxScrollTop) * maxThumbTop);
 
             thumb.style.height = `${thumbH}px`;
             thumb.style.top = `${thumbTop}px`;
@@ -23116,10 +23250,19 @@ function syncCanvasTabulatorRightScrollbar(immediate = false) {
                 cancelAnimationFrame(canvasTabulatorRightScrollRaf);
                 canvasTabulatorRightScrollRaf = null;
             }
-            syncCanvasTabulatorRightScrollbarLayout();
-            updateThumb();
-        } else if (!canvasTabulatorRightScrollRaf) {
-            canvasTabulatorRightScrollRaf = requestAnimationFrame(updateThumb);
+            const scrollTop = holder.scrollTop;
+            const layoutH = syncCanvasTabulatorRightScrollbarLayout();
+            if (rightScroll.style.display !== 'block') {
+                rightScroll.style.display = 'block';
+            }
+            updateThumb(layoutH, scrollTop);
+        } else {
+            if (rightScroll.style.display !== 'block') {
+                rightScroll.style.display = 'block';
+            }
+            if (!canvasTabulatorRightScrollRaf) {
+                canvasTabulatorRightScrollRaf = requestAnimationFrame(() => updateThumb());
+            }
         }
     } else {
         if (canvasTabulatorRightScrollRaf) {
@@ -23949,35 +24092,48 @@ function syncCanvasTabulatorEmptyGrid() {
     const container = document.getElementById('canvasSearchTabulatorTable');
     const holder = container && container.querySelector('.tabulator-tableholder');
     const table = holder && holder.querySelector('.tabulator-table');
-    if (!holder || !table || !isCanvasSearchTabulatorReady() || !holder.clientHeight) return;
-    let grid = holder.querySelector('.canvas-tabulator-empty-grid');
-    let sideGrid = holder.querySelector('.canvas-tabulator-side-grid');
+    if (!holder || !table || !isCanvasSearchTabulatorReady()) return;
+    const clientHeight = holder.clientHeight;
+    if (!clientHeight) return;
+    const clientWidth = holder.clientWidth;
+    const tableTop = table.offsetTop;
+    const tableHeight = table.offsetHeight;
+    const row = table.querySelector('.tabulator-row');
+    const rowHeight = (row && row.offsetHeight) || 38;
     const columns = canvasSearchTabulatorInstance.getColumns().filter(column => column.isVisible());
     let width = 0;
     const boundaries = columns.map(column => {
         width += column.getWidth();
         return width;
     });
-    const row = table.querySelector('.tabulator-row');
-    const rowHeight = row && row.offsetHeight || 38;
-    const sideWidth = holder.clientWidth - width;
-    if (sideWidth > 0 && table.offsetHeight > 0) {
+    let grid = holder.querySelector('.canvas-tabulator-empty-grid');
+    let sideGrid = holder.querySelector('.canvas-tabulator-side-grid');
+
+    const sideWidth = clientWidth - width;
+    if (sideWidth > 0 && tableHeight > 0) {
         if (!sideGrid) {
             sideGrid = document.createElement('div');
             sideGrid.className = 'canvas-tabulator-side-grid';
             sideGrid.setAttribute('aria-hidden', 'true');
             holder.appendChild(sideGrid);
         }
-        sideGrid.style.left = `${Math.max(0, width - 1)}px`;
-        sideGrid.style.top = `${table.offsetTop}px`;
-        sideGrid.style.height = `${table.offsetHeight}px`;
-        sideGrid.style.width = `${sideWidth + Math.min(1, width)}px`;
-        sideGrid.style.setProperty('--canvas-empty-row-height', `${rowHeight}px`);
+        const sideLeft = Math.max(0, width - 1);
+        const sideTotalWidth = sideWidth + Math.min(1, width);
+        const sideLayoutKey = `${sideLeft}|${tableTop}|${tableHeight}|${sideTotalWidth}|${rowHeight}`;
+        if (sideGrid._layoutKey !== sideLayoutKey) {
+            sideGrid.style.left = `${sideLeft}px`;
+            sideGrid.style.top = `${tableTop}px`;
+            sideGrid.style.height = `${tableHeight}px`;
+            sideGrid.style.width = `${sideTotalWidth}px`;
+            sideGrid.style.setProperty('--canvas-empty-row-height', `${rowHeight}px`);
+            sideGrid._layoutKey = sideLayoutKey;
+        }
     } else if (sideGrid) {
         sideGrid.remove();
     }
-    const top = table.offsetTop + table.offsetHeight;
-    const height = Math.max(0, holder.clientHeight - top);
+
+    const top = tableTop + tableHeight;
+    const height = Math.max(0, clientHeight - top);
     if (!height) {
         if (grid) grid.remove();
         return;
@@ -23988,11 +24144,20 @@ function syncCanvasTabulatorEmptyGrid() {
         grid.setAttribute('aria-hidden', 'true');
         holder.appendChild(grid);
     }
-    grid.style.top = `${top}px`;
-    grid.style.height = `${height}px`;
-    grid.style.width = `${Math.max(width, holder.clientWidth)}px`;
-    grid.style.setProperty('--canvas-empty-row-height', `${rowHeight}px`);
-    grid.innerHTML = boundaries.map(x => `<span style="left:${x - 1}px"></span>`).join('');
+    const gridWidth = Math.max(width, clientWidth);
+    const gridLayoutKey = `${top}|${height}|${gridWidth}|${rowHeight}`;
+    if (grid._layoutKey !== gridLayoutKey) {
+        grid.style.top = `${top}px`;
+        grid.style.height = `${height}px`;
+        grid.style.width = `${gridWidth}px`;
+        grid.style.setProperty('--canvas-empty-row-height', `${rowHeight}px`);
+        grid._layoutKey = gridLayoutKey;
+    }
+    const boundariesKey = boundaries.join(',');
+    if (grid._boundariesKey !== boundariesKey) {
+        grid.innerHTML = boundaries.map(x => `<span style="left:${x - 1}px"></span>`).join('');
+        grid._boundariesKey = boundariesKey;
+    }
 }
 
 /**
@@ -24402,20 +24567,22 @@ function buildCanvasTabulatorData(results, query, options = {}) {
         let locations = (Array.isArray(item.locations) && item.locations.length) ? item.locations : [];
         if (locations.length === 0) {
             if (item.source === 'permanent' || item.copyId) {
-                locations = [{
-                    id: item.id,
-                    source: 'permanent',
-                    copyId: item.copyId || null,
-                    label: item.sectionLabel || '#A',
-                    title: isZh ? '永久栏目' : 'Permanent',
-                    color: '#059669'
-                }];
+                if (!window.CanvasSearchFilters || window.CanvasSearchFilters.locationAllowed(item, '')) {
+                    locations.push({
+                        id: item.id,
+                        source: 'permanent',
+                        copyId: null,
+                        label: '#A',
+                        title: isZh ? '永久栏目' : 'Permanent',
+                        color: '#059669'
+                    });
+                }
                 try {
                     const copies = typeof getPermanentCopyShellsForSearch === 'function' ? getPermanentCopyShellsForSearch() : [];
-                    const toAlphaLocal = (num) => (num > 0 ? String.fromCharCode(64 + num) : '');
+                    const toAlphaLocal = (num) => formatPermanentCopyAlphaLabel(num);
                     copies.forEach((c, idx) => {
                         const copyId = String(c && c.copyId || '').trim();
-                        if (!copyId) return;
+                        if (!copyId || (window.CanvasSearchFilters && !window.CanvasSearchFilters.locationAllowed(item, copyId))) return;
                         const dIdx = typeof getPermanentCopySearchDisplayIndex === 'function' ? getPermanentCopySearchDisplayIndex(c, idx) : (idx + 2);
                         const labelChar = toAlphaLocal(dIdx) || `Copy${idx + 1}`;
                         locations.push({
@@ -24428,6 +24595,16 @@ function buildCanvasTabulatorData(results, query, options = {}) {
                         });
                     });
                 } catch (_) { }
+                if (!locations.length && item.copyId && (!window.CanvasSearchFilters || window.CanvasSearchFilters.locationAllowed(item, item.copyId))) {
+                    locations.push({
+                        id: item.id,
+                        source: 'permanent',
+                        copyId: item.copyId,
+                        label: item.sectionLabel || item.label || `#${item.copyId}`,
+                        title: isZh ? '永久栏目' : 'Permanent',
+                        color: '#059669'
+                    });
+                }
             } else if (item.source === 'temporary' || item.sectionId) {
                 locations = [{
                     id: item.id,
@@ -25091,6 +25268,54 @@ function compareCanvasSearchNaturalPath(pathA, pathB, dir = 'asc') {
         if (cmp !== 0) return cmp;
     }
     return partsA.length - partsB.length;
+}
+
+function compareCanvasSearchFieldValues(itemA, itemB, field, dir = 'asc', rowA = null, rowB = null) {
+    const orient = cmp => (dir === 'asc' ? cmp : -cmp);
+    if (field === 'path') {
+        const getPath = (item, row) => {
+            const target = (row && row.rawItem) || item;
+            const pathsList = (typeof getBookmarkItemPathsList === 'function' && target) ? getBookmarkItemPathsList(target) : [];
+            return (pathsList[0] && (pathsList[0].rawPath || pathsList[0].path)) || (row && row.path) || (item && (item.parentPath || item.namedPath || item.path)) || '';
+        };
+        return orient(compareCanvasSearchNaturalPath(getPath(itemA, rowA), getPath(itemB, rowB), dir));
+    }
+    if (field === 'url') {
+        const clean = u => String(u || '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').toLowerCase();
+        const urlA = (rowA && rowA.url) ?? itemA?.url ?? itemA?.rawItem?.url ?? '';
+        const urlB = (rowB && rowB.url) ?? itemB?.url ?? itemB?.rawItem?.url ?? '';
+        return orient(compareCanvasSearchNaturalText(clean(urlA), clean(urlB), dir));
+    }
+    if (field === 'tags') {
+        const getTags = (item, row) => {
+            const target = (row && row.rawItem) || item;
+            const tagsList = (typeof getBookmarkItemTagsList === 'function' && target) ? getBookmarkItemTagsList(target) : [];
+            if (tagsList.length && tagsList[0].tags) return tagsList[0].tags;
+            if (row && Array.isArray(row.tags)) return row.tags;
+            return Array.isArray(item?.tags) ? item.tags : [];
+        };
+        const tagsA = getTags(itemA, rowA), tagsB = getTags(itemB, rowB);
+        if (tagsA.length !== tagsB.length) return orient(tagsA.length - tagsB.length);
+        const textA = tagsA[0] ? String(tagsA[0].text || tagsA[0].color || '') : '';
+        const textB = tagsB[0] ? String(tagsB[0].text || tagsB[0].color || '') : '';
+        return orient(compareCanvasSearchNaturalText(textA, textB, dir));
+    }
+    if (field === 'note') {
+        const getNote = (item, row) => {
+            const target = (row && row.rawItem) || item;
+            const notesList = (typeof getBookmarkItemNotesList === 'function' && target) ? getBookmarkItemNotesList(target) : [];
+            if (notesList.length && notesList[0].note) return String(notesList[0].note).trim();
+            const n = row?.note ?? item?.note;
+            return n ? String(typeof n === 'object' ? (n.note || '') : n).trim() : '';
+        };
+        const noteA = getNote(itemA, rowA), noteB = getNote(itemB, rowB);
+        if (!!noteA !== !!noteB) return orient((noteA ? 1 : 0) - (noteB ? 1 : 0));
+        return orient(compareCanvasSearchNaturalText(noteA, noteB, dir));
+    }
+    const valA = (rowA && rowA[field] !== undefined) ? rowA[field] : (itemA?.[field] ?? itemA?.rawItem?.[field] ?? '');
+    const valB = (rowB && rowB[field] !== undefined) ? rowB[field] : (itemB?.[field] ?? itemB?.rawItem?.[field] ?? '');
+    if (typeof valA === 'number' && typeof valB === 'number') return orient(valA - valB);
+    return orient(compareCanvasSearchNaturalText(valA, valB, dir));
 }
 
 /**
@@ -26960,7 +27185,7 @@ function initCanvasSearchTabulator(containerEl, tableData, isZh, columnData = ta
         canvasSearchTabulatorInstance.on("columnMoved", function(column, columns) {
             const inst = this || canvasSearchTabulatorInstance;
             ensureCanvasTabulatorIndexColumnFirst(inst, activeMode);
-            syncCanvasTabulatorEmptyGrid();
+            scheduleCanvasTabulatorEmptyGrid();
         });
 
         if (!containerEl._hasHeaderSortCaptureBound) {
@@ -27655,8 +27880,9 @@ function renderCanvasSearchResults(results, options = {}) {
         String(searchUiState.structureTypeFilter || ''),
         String(searchUiState.descriptionTypeFilter || ''),
         String(searchUiState.domainGrouping || ''),
-        window.CanvasSearchFilters ? window.CanvasSearchFilters.signature() : '',
-        JSON.stringify(searchUiState.areaSearchScope && searchUiState.areaSearchScope.memberIds || [])
+        window.CanvasSearchFilters
+            ? window.CanvasSearchFilters.signature()
+            : JSON.stringify(searchUiState.areaSearchScope && searchUiState.areaSearchScope.memberIds || [])
     ].join('|');
     const appendPage = options && options.append === true;
     const prevVisibleCount = Number(searchUiState.resultVisibleCount || 0);
@@ -29511,10 +29737,7 @@ function renderCanvasSearchResults(results, options = {}) {
                                 : `data-copy-id="null" data-display-index="1"`;
                             buttonsHtml += `<span class="${badgeClass}" ${mainAttr} style="${styleBase}" title="Jump to Copy #A">#A</span>`;
 
-                            const toAlphaLocal = (num) => {
-                                if (num <= 0) return '';
-                                return String.fromCharCode(64 + num);
-                            };
+                            const toAlphaLocal = (num) => formatPermanentCopyAlphaLabel(num);
 
                             copies.forEach((c, idx) => {
                                 const copyId = String(c && c.copyId || '').trim();
@@ -29945,7 +30168,7 @@ async function collectBookmarkItemsForTempSection(targetCount = null) {
             return folderPayloads;
         }
 
-        const rawSelected = selectedRows.map(r => r.rawItem || r);
+        const rawSelected = selectedRows.map(r => (r && r.rawItem && (r.rawItem.type === 'bookmark-group' || r.rawItem.type === 'domain-group' || r.rawItem.source === 'permanent' || r.rawItem.source === 'temporary')) ? r.rawItem : r);
         return (typeof unwrapSearchItemsForTempPayload === 'function')
             ? unwrapSearchItemsForTempPayload(rawSelected, { preserveExplicitSelection: true })
             : rawSelected;
@@ -30725,7 +30948,14 @@ async function createTempSectionFromSearchResults(customItems = null, customTitl
             if (!item) continue;
 
             if (item.type === 'folder' && Array.isArray(item.children)) {
-                await appendPayloadList([item], item.title || (isZh ? '文件夹' : 'Folder'));
+                let folderPayload = (!item.__alreadyPruned && window.CanvasSearchFilters)
+                    ? window.CanvasSearchFilters.prunePayload(item, { ...item, source: item.source || 'temporary' }, filterSnapshot)
+                    : item;
+                if (folderPayload && folderPayload.__alreadyPruned) {
+                    const { __alreadyPruned, ...cleanFolder } = folderPayload;
+                    folderPayload = cleanFolder;
+                }
+                await appendPayloadList([folderPayload], item.title || (isZh ? '文件夹' : 'Folder'));
                 processed += 1;
                 if (processed % TEMP_SECTION_BUILD_YIELD_EVERY === 0) {
                     await yieldToMainThread();

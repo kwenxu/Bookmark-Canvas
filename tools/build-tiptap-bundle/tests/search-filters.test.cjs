@@ -45,6 +45,38 @@ function harness() {
 const item = (id, dateAdded, extra = {}) => ({ id, dateAdded, source: 'temporary', sectionId: 'pinned', type: 'bookmark-item', nodeType: 'bookmark', title: id, url: `https://${id}.example/`, ...extra });
 const ids = items => Array.from(items, x => x.id);
 
+function sortingHarness() {
+  const h = harness();
+  Object.assign(h.context, {
+    getSavedTabulatorColumnWidths: () => ({}),
+    applyTabulatorColumnOrder: columns => columns,
+    formatCanvasTabulatorRowIndexCell: () => '',
+    getBookmarkItemCreationTime: () => ({ timestamp: 1, text: '', dateOnly: '' }),
+    formatCanvasLastVisitTime: () => '',
+    getCanvasBookmarkNoteMetaForSearchCached: row => typeof row.note === 'object' ? row.note : { note: row.note || '' },
+  });
+  h.load(['extractNaturalSortKey', 'compareCanvasSearchNaturalText', 'compareCanvasSearchNaturalPath',
+    'compareCanvasSearchFieldValues', 'isCanvasCardGroupSearchResult', 'buildCanvasTabulatorData', 'getCanvasTabulatorColumns']);
+  const columns = h.context.getCanvasTabulatorColumns(true, 'bookmark');
+  h.sort = (rows, sorters) => {
+    Object.assign(h.api.state(), { sort: 'table', manualSort: true, tableField: sorters[0].column, tableSorters: sorters });
+    h.api.begin('', 'filter');
+    const tableRows = Array.from(h.context.buildCanvasTabulatorData(rows, '', { isZh: true }));
+    tableRows.sort((a, b) => {
+      for (const { column: field, dir } of sorters) {
+        const column = columns.find(c => c.field === field);
+        assert.ok(column && column.headerSort, field);
+        const delta = column.sorter === 'number' ? a[field] - b[field]
+          : column.sorter(a[field], b[field], { getData: () => a }, { getData: () => b }, column, dir);
+        if (delta) return dir === 'asc' ? delta : -delta;
+      }
+      return 0;
+    });
+    return { grid: ids(h.api.sortResults(rows)), table: ids(tableRows) };
+  };
+  return h;
+}
+
 test('calendar ranges include the complete end date and reject invalid/missing/reversed dates', () => {
   const h = harness();
   try {
@@ -109,10 +141,18 @@ test('permanent PIN is intersected with main/copy scope and grouped locations st
       sortBookmarkLocationsCanonical: x => x,
       getBookmarkLocationCanonicalPriority: x => x.copyId ? 1 : 0,
     });
-    h.load(['buildCanvasBookmarkGroupedResultsFromModel']);
+    h.load(['formatPermanentCopyAlphaLabel', 'buildCanvasBookmarkGroupedResultsFromModel']);
     const grouped = h.context.buildCanvasBookmarkGroupedResultsFromModel([{ id: 'group', header: { nodeType: 'bookmark' }, children: [{ item: filtered[0] }] }]);
     assert.deepEqual(Array.from(grouped[0].locations, x => x.copyId), ['copy']);
     assert.deepEqual(Array.from(h.api.domainIndex([original]), x => x.copyId), ['copy']);
+    h.context.getPermanentCopyShellsForSearch = () => [{ copyId: 'copy-aa', displayIndex: 27 }];
+    h.pins.permanentCopies.add('copy-aa');
+    h.ui.areaSearchScope = null;
+    h.api.begin('', 'system');
+    const domainItem = h.api.domainIndex([original])[0];
+    assert.equal(h.api.domainLocations(domainItem)[0].label, '#AA');
+    const grouped27 = h.context.buildCanvasBookmarkGroupedResultsFromModel([{ id: 'group27', header: { nodeType: 'bookmark' }, children: [{ item: domainItem }] }]);
+    assert.equal(grouped27[0].locations[0].label, '#AA');
   } finally { h.close(); }
 });
 
@@ -848,5 +888,417 @@ test('folder export captures the visit period and excludes descendants with no v
     assert.deepEqual(ids(pruned.children[0].children), ['visited']);
     assert.equal(tree.children[0].children.length, 3);
     assert.equal(h.api.pruneTree(tree, { source: 'temporary' }).children[0].children.length, 3);
+  } finally { h.close(); }
+});
+
+test('clearing a command query closes empty results and restores suggestions without rendering domains', () => {
+  const h = harness();
+  try {
+    const data = [item('bm', 10)];
+    h.stats.set(data[0].url, { visitCount: 5, lastVisitTime: 20 });
+    let domainCalls = 0;
+    Object.assign(h.context, {
+      activeSearchRenderDb: null, i18n: {}, navigator: { language: 'zh_CN' },
+      classifyAndApplyAutoSearchModeForQuery: q => ({ isTimeSearch: false, isClickSearch: /^@热度/.test(q), isHistorySearch: false }),
+      getCanvasClickSearchNeedle: () => '',
+      buildCanvasSearchDb: () => ({ itemById: new Map([['bm', data[0]]]), bookmarkIndex: data, structureIndex: [], descriptionIndex: [] }),
+      createCanvasSearchQueryContext: () => ({}),
+      renderCanvasSearchResults: results => { h.ui.resultAll = results; domainCalls++; },
+      renderSearchResultsPanel: results => { h.ui.resultAll = results; },
+      isTagBrowseRootQuery: () => false, isNoteBrowseRootQuery: () => false, isTimeBrowseRootQuery: () => false,
+      isCanvasTagSearchQuery: () => false, isCanvasNoteSearchQuery: () => false,
+      clearCanvasSearchHighlight: () => {}, refreshCanvasAnchorSearchItems: () => {},
+      getCanvasScopePriorityForItem: () => 0, getPreferredSearchResultIndexByScope: () => -1,
+      shouldSkipCanvasSearchCandidateForQuery: () => false, getCanvasSearchItemSortTier: () => 4,
+      buildCanvasBookmarkGroupModel: pairs => pairs,
+      buildCanvasBookmarkGroupedResultsFromModel: pairs => pairs.map(pair => pair.item),
+      compareCanvasBookmarkScoredPairs: () => 0,
+      scoreCanvasSearchItem: () => -Infinity,
+      hideSearchResultsPanel: () => { h.ui.hidden = true; },
+      isSearchHistoryEnabled: () => true, getSearchHistoryList: () => ['@热度'],
+      normalizeSearchHistoryMode: () => 'bookmark',
+    });
+    h.load(['_searchCanvasAndRenderImpl', 'shouldShowEmptyQuerySuggestions']);
+    h.window.document.getElementById('searchInput').value = '@热度';
+    h.context._searchCanvasAndRenderImpl('@热度', { source: 'input' });
+    assert.equal(h.api.active(), true);
+    assert.equal(domainCalls, 1);
+    h.window.document.getElementById('searchInput').value = '';
+    h.context._searchCanvasAndRenderImpl('', { source: 'input' });
+    assert.equal(h.ui.hidden, true);
+    assert.equal(h.api.active(), false);
+    assert.equal(h.api.state().sort, 'default');
+    assert.equal(domainCalls, 1, 'clearing @热度 must not fall through to renderCanvasSearchResults');
+    assert.equal(h.context.shouldShowEmptyQuerySuggestions(), true);
+  } finally { h.close(); }
+});
+
+test('command queries preserve and restore prior manual table sorting unless overridden mid-command', async () => {
+  const h = harness();
+  try {
+    const container = h.window.document.getElementById('panel');
+    container.innerHTML = '<div class="tabulator-col tabulator-sortable"><span>Title</span></div>';
+    let sorters = [{ field: 'title', dir: 'asc' }, { field: 'visitCount', dir: 'desc' }];
+    const table = { getSorters: () => sorters, setSort: values => { sorters = values.map(x => ({ field: x.column, dir: x.dir })); }, clearSort: () => { sorters = []; } };
+    h.context.canvasSearchTabulatorInstance = table;
+    h.api.bindTable(table, container);
+    container.querySelector('span').click();
+    await new Promise(resolve => h.window.setTimeout(resolve, 5));
+    const plainSort = () => Array.from(h.api.tableSort(), x => ({ ...x }));
+    assert.deepEqual(plainSort(), [{ column: 'title', dir: 'asc' }, { column: 'visitCount', dir: 'desc' }]);
+
+    h.api.begin('@热度', 'input');
+    assert.equal(h.api.state().sort, 'visitCount');
+    assert.equal(h.api.state().commandSort, true);
+    h.api.begin('@最近', 'input');
+    assert.equal(h.api.state().sort, 'lastVisitTime');
+    h.api.begin('ai', 'input');
+    assert.equal(h.api.state().sort, 'table');
+    assert.equal(h.api.state().manualSort, true);
+    assert.deepEqual(plainSort(), [{ column: 'title', dir: 'asc' }, { column: 'visitCount', dir: 'desc' }]);
+
+    h.api.begin('@创建', 'input');
+    sorters = [{ field: 'url', dir: 'desc' }];
+    container.querySelector('span').click();
+    await new Promise(resolve => h.window.setTimeout(resolve, 5));
+    h.api.begin('ai', 'input');
+    assert.deepEqual(plainSort(), [{ column: 'url', dir: 'desc' }]);
+  } finally { h.close(); }
+});
+
+test('unwrapping and exporting temporary and permanent folders prunes excluded children and keeps folder structure', async () => {
+  const h = harness();
+  try {
+    const keptDate = +new Date(2026, 11, 5, 12);
+    const droppedDate = +new Date(2026, 0, 1, 12);
+    const rawTempFolder = {
+      id: 'temp-folder-1', sectionId: 'pinned', title: 'Temp Folder', url: '', type: 'folder',
+      children: [
+        { id: 't-keep', title: 'Keep Temp', url: 'https://keep-temp.example/', type: 'bookmark', dateAdded: keptDate, children: [] },
+        { id: 't-drop', title: 'Drop Temp', url: 'https://drop-temp.example/', type: 'bookmark', dateAdded: droppedDate, children: [] },
+      ],
+    };
+    const rawPermFolder = {
+      id: 'perm-folder-1', parentId: '1', index: 0, title: 'Perm Folder', dateAdded: keptDate,
+      children: [
+        { id: 'p-keep', parentId: 'perm-folder-1', title: 'Keep Perm', url: 'https://keep-perm.example/', dateAdded: keptDate },
+        { id: 'p-drop', parentId: 'perm-folder-1', title: 'Drop Perm', url: 'https://drop-perm.example/', dateAdded: droppedDate },
+      ],
+    };
+    const tempSearchFolder = { id: 'temp-folder-1', type: 'bookmark-item', source: 'temporary', nodeType: 'folder', sectionId: 'pinned', title: 'Temp Folder', url: '', dateAdded: keptDate, rawItem: rawTempFolder };
+    const permSearchFolder = { id: 'perm-folder-1', type: 'bookmark-item', source: 'permanent', nodeType: 'folder', title: 'Perm Folder', url: '', dateAdded: keptDate, rawItem: rawPermFolder };
+    const tempGroup = { id: 'FOLDER::temp folder', type: 'bookmark-group', nodeType: 'folder', title: 'Temp Folder', rawItem: rawTempFolder, targetItems: [tempSearchFolder] };
+    const permGroup = { id: 'FOLDER::perm folder', type: 'bookmark-group', nodeType: 'folder', title: 'Perm Folder', rawItem: rawPermFolder, targetItems: [permSearchFolder] };
+    const tempTableRow = { id: tempGroup.id, index: 0, type: 'bookmark-group', rawItem: tempGroup, targetItems: tempGroup.targetItems };
+    const permTableRow = { id: permGroup.id, index: 1, type: 'bookmark-group', rawItem: permGroup, targetItems: permGroup.targetItems };
+
+    h.window.CanvasModule = {
+      CanvasState: { tempSections: [{ id: 'pinned', items: [rawTempFolder] }] },
+      createEmptyTempSection: () => 'created-sec',
+      temp: {
+        getSection: () => ({}),
+        extractPayload: (sectionId, itemIds) => itemIds.map(id => id === 'temp-folder-1' ? JSON.parse(JSON.stringify(rawTempFolder)) : null).filter(Boolean),
+        insertFromPayload: (_secId, _parentId, items) => { h.insertedPayload = items; },
+      },
+    };
+    Object.assign(h.context, {
+      cachedCurrentTree: [{ id: '0', title: '', children: [rawPermFolder] }],
+      TEMP_SECTION_BUILD_YIELD_EVERY: 50, yieldToMainThread: async () => {},
+      NOTE_COLOR_DEFAULT: 'yellow',
+      getSearchExportJsonMode: () => 'native', getSearchExportJsonFieldsSet: () => new Set(),
+      getSearchExportSnapshot: () => ({ pinned: h.pins, permanentCopies: [], scope: null }),
+      normalizeCanvasUrlForContentKey: u => String(u || '').toLowerCase(),
+      normalizeTagsForPayload: x => Array.isArray(x) ? x : [],
+      normalizeNoteMetaForPayload: (note, noteColor) => ({ note: note || '', noteColor: noteColor || 'yellow' }),
+      applyNoteMetaToBookmarkPayload: () => {},
+      readPermanentNodeTagsCachedForPayload: () => [],
+      readPermanentNodeNoteMetaCachedForPayload: () => ({ note: '', noteColor: 'yellow' }),
+      isLargeFolderPayload: () => false,
+      insertPayloadWithBatches: async (_api, _secId, items) => { h.insertedPayload = items; },
+      locateNewlyCreatedTempSection: async () => {},
+      getActiveCanvasState: () => h.window.CanvasModule.CanvasState,
+      getCurrentViewSafe: () => 'canvas', isTempSectionCreationInProgress: false,
+      showCanvasToastSafe: () => {}, getCanvasViewportCenterForTemp: () => ({ x: 0, y: 0 }),
+      countTotalBookmarksInPayload: list => list.length,
+    });
+    h.load([
+      'isSearchResultFolderCandidate', 'getBookmarkItemContentKey', 'getBookmarkItemTagNoteVariantKey',
+      'unwrapSearchItemsForTempPayload', 'buildPermanentNodeMap', 'buildSearchBookmarkPayload',
+      'buildPayloadFromPermanentNode', 'attachSearchMetaToJsonPayloadItem',
+      'buildSearchExportJsonProtocol', 'createTempSectionFromSearchResults',
+    ]);
+    vm.runInContext('function buildSearchExportJsonProtocolResult(c){return buildSearchExportJsonProtocol(c);}', h.context);
+
+    h.api.state().created = { preset: 'custom', start: '2026-12-05', end: '2026-12-05' };
+    h.api.begin('', 'filter');
+    const filterSnapshot = h.api.snapshot();
+    const unwrapped = h.context.unwrapSearchItemsForTempPayload([tempTableRow, permTableRow], { preserveExplicitSelection: true });
+    assert.equal(unwrapped.length, 2);
+
+    const exported = await h.context.buildSearchExportJsonProtocol({ isZh: true, tempItems: unwrapped, metaSourceMap: new WeakMap(), title: 'Export', filterSnapshot });
+    const exportedItems = exported.items || exported.bookmarks || [];
+    assert.equal(exportedItems.length, 2);
+    assert.equal(exportedItems[0].type, 'folder');
+    assert.deepEqual(Array.from(exportedItems[0].children, c => c.title), ['Keep Temp']);
+    assert.equal(exportedItems[1].type, 'folder');
+    assert.deepEqual(Array.from(exportedItems[1].children, c => c.title), ['Keep Perm']);
+
+    await h.context.createTempSectionFromSearchResults(unwrapped, 'Created', filterSnapshot);
+    assert.equal(h.insertedPayload.length, 2);
+    assert.equal(h.insertedPayload[0].type, 'folder');
+    assert.deepEqual(Array.from(h.insertedPayload[0].children, c => c.title), ['Keep Temp']);
+    assert.equal(h.insertedPayload[1].type, 'folder');
+    assert.deepEqual(Array.from(h.insertedPayload[1].children, c => c.title), ['Keep Perm']);
+  } finally { h.close(); }
+});
+
+test('custom date draft survives toggling pinned and other time presets, but clears on cancel or close', () => {
+  const h = harness();
+  try {
+    const doc = h.window.document;
+    doc.getElementById('panel').innerHTML = h.api.buttonHtml();
+    doc.querySelector('.canvas-search-filter-btn').click();
+    doc.querySelector('[data-time-key="created"][data-preset="custom"]').click();
+    let form = doc.querySelector('[data-time-form="created"]');
+    form.elements['start-month'].value = '11';
+    form.elements['start-month'].dispatchEvent(new h.window.Event('input', { bubbles: true }));
+    form.elements['start-day'].value = '01';
+    form.elements['start-day'].dispatchEvent(new h.window.Event('input', { bubbles: true }));
+
+    const pinInput = doc.querySelector('[name="onlyPinned"]');
+    pinInput.checked = true;
+    pinInput.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    form = doc.querySelector('[data-time-form="created"]');
+    assert.ok(form, 'custom date form remains open after toggling pinned');
+    assert.equal(form.elements['start-month'].value, '11');
+    assert.equal(form.elements['start-day'].value, '01');
+
+    doc.querySelector('[data-time-key="visited"][data-preset="7"]').click();
+    form = doc.querySelector('[data-time-form="created"]');
+    assert.ok(form, 'custom date form remains open after choosing preset in another group');
+    assert.equal(form.elements['start-month'].value, '11');
+
+    form.querySelector('[data-filter-action="cancel"]').click();
+    assert.equal(doc.querySelector('[data-time-form="created"]'), null);
+    doc.querySelector('[data-time-key="created"][data-preset="custom"]').click();
+    assert.equal(doc.querySelector('[data-time-form="created"]').elements['start-month'].value, '');
+  } finally { h.close(); }
+});
+
+test('permanent copy filtering stays intact across fullscreen scope, domain child rows, table fallback and export details', () => {
+  const h = harness();
+  try {
+    Object.assign(h.context, {
+      getPermanentCopyShellsForSearch: () => [{ copyId: 'copy-b', displayIndex: 2 }, { copyId: 'copy-c', displayIndex: 3 }],
+      isDomainGroupCollapsed: () => false,
+      normalizeNoteForSearch: x => String(x || ''),
+      normalizeNoteColorForSearch: x => String(x || 'yellow'),
+      ensureDomainCacheForQuery: () => ({
+        groupLevel: 'root',
+        results: [{ id: 'domain:example.com', type: 'domain-group', domain: 'example.com', title: 'example.com', count: 1 }],
+        map: new Map([['example.com', { items: [{ id: 'bm-1', title: 'Example', url: 'https://example.com/', source: 'permanent', copyId: 'copy-b', _searchAllowedCopyIds: ['copy-b'], matched: true }] }]]),
+      }),
+      getBookmarkItemCreationTime: () => ({ timestamp: 0, text: '', dateOnly: '' }),
+      getItemOrFolderTimestamp: () => 0,
+      formatCanvasLastVisitTime: () => '',
+      isCanvasCardGroupSearchResult: () => false,
+      isSpecialTempSectionItem: () => false,
+      fullscreenScope: null,
+    });
+    h.load([
+      'formatPermanentCopyAlphaLabel',
+      'formatSearchLocationText',
+      'getCanvasFullscreenAreaSearchScopeFromElement',
+      'buildCanvasDomainDisplayResultsForQuery',
+      'buildCanvasTabulatorData',
+      'extractSearchItemLocationDetails',
+      'extractSearchItemLocationsSummary',
+    ]);
+
+    const copyEl = h.window.document.createElement('div');
+    copyEl.className = 'permanent-bookmark-section permanent-section-copy';
+    copyEl.setAttribute('data-permanent-section-copy-id', 'copy-b');
+    const copyScope = h.context.getCanvasFullscreenAreaSearchScopeFromElement(copyEl);
+    assert.deepEqual(Array.from(copyScope.memberIds), ['copy-b', 'permanent-section-copy-copy-b']);
+    assert.equal(copyScope.copyId, 'copy-b');
+
+    const domainRows = h.context.buildCanvasDomainDisplayResultsForQuery('ex');
+    const childRow = domainRows.find(r => r.domainChild);
+    assert.deepEqual(Array.from(childRow._searchAllowedCopyIds), ['copy-b']);
+
+    const tableRows = h.context.buildCanvasTabulatorData([childRow], 'ex', { isZh: true });
+    assert.deepEqual(Array.from(tableRows[0].locations, l => l.copyId), ['copy-b']);
+
+    const exportSnap = {
+      pinned: { permanentMain: true, permanentCopies: new Set(['copy-b']), tempSections: new Set() },
+      permanentCopies: [{ copyId: 'copy-b', label: '#B' }, { copyId: 'copy-c', label: '#C' }],
+      scope: null,
+    };
+    const filteredGroup = { id: 'g1', source: 'permanent', locations: [{ source: 'permanent', copyId: null, label: '#A', title: '永久栏目 #A' }] };
+    assert.deepEqual(Array.from(h.context.extractSearchItemLocationDetails(filteredGroup, exportSnap), d => d.copyId), [null]);
+    assert.deepEqual(Array.from(h.context.extractSearchItemLocationDetails(childRow, exportSnap), d => d.copyId), ['copy-b']);
+  } finally { h.close(); }
+});
+
+test('grid and table comparators produce identical natural title ordering', () => {
+  const h = harness();
+  try {
+    h.load(['extractNaturalSortKey', 'compareCanvasSearchNaturalText', 'compareCanvasSearchNaturalPath', 'compareCanvasSearchFieldValues']);
+    const rows = [
+      item('quote', 1, { title: '"Agents Plugins" by OpenAI' }),
+      item('paren', 1, { title: '(1) AI at Meta' }),
+      item('bracket', 1, { title: '[Tag] Alpha' }),
+      item('plain', 1, { title: 'Beta Guide' }),
+    ];
+    Object.assign(h.api.state(), { sort: 'table', dir: 'asc', manualSort: true, tableSorters: [{ column: 'title', dir: 'asc' }], tableField: 'title' });
+    const gridAsc = ids(h.api.sortResults(rows));
+    const tabAsc = rows.slice().sort((a, b) => h.context.compareCanvasSearchNaturalText(a.title, b.title, 'asc')).map(r => r.id);
+    assert.deepEqual(gridAsc, tabAsc);
+
+    Object.assign(h.api.state(), { sort: 'table', dir: 'desc', manualSort: true, tableSorters: [{ column: 'title', dir: 'desc' }], tableField: 'title' });
+    const gridDesc = ids(h.api.sortResults(rows));
+    const tabDesc = rows.slice().sort((a, b) => -h.context.compareCanvasSearchNaturalText(a.title, b.title, 'desc')).map(r => r.id);
+    assert.deepEqual(gridDesc, tabDesc);
+  } finally { h.close(); }
+});
+
+test('grid and actual table column sorters agree on paths, tags, notes and URLs in both directions', () => {
+  const h = sortingHarness();
+  try {
+    const tag = text => ({ color: 'blue', text });
+    const cases = [
+      { field: 'path', values: ['Root', 'Folder 2', 'Folder 2 > Child 2', 'Folder 2 > Child 10', 'Folder 10', '★ Other'],
+        asc: [0, 1, 2, 3, 4, 5], desc: [4, 3, 2, 1, 5, 0] },
+      { field: 'tags', values: [[], [tag('Tag 2')], [tag('Tag 10')], [tag('★ Tag')], [tag('Alpha'), tag('Beta')]],
+        asc: [0, 1, 2, 3, 4], desc: [4, 2, 1, 3, 0] },
+      { field: 'note', values: ['', { note: '[Tag] Alpha', color: 'blue' }, 'Note 2', 'Note 10', '★ Note'],
+        asc: [0, 2, 3, 1, 4], desc: [1, 3, 2, 4, 0] },
+      { field: 'url', values: ['', 'https://www.site2.example/', 'http://site10.example/', 'https://alpha.example/'],
+        asc: [3, 1, 2, 0], desc: [2, 1, 3, 0] },
+    ];
+    for (const { field, values, asc, desc } of cases) {
+      const rows = values.map((value, index) => item(`row-${index}`, 1, { [field]: value }));
+      const before = JSON.stringify(rows);
+      for (const dir of ['asc', 'desc']) {
+        const expected = (dir === 'asc' ? asc : desc).map(index => `row-${index}`);
+        const sorted = h.sort(rows.slice().reverse(), [{ column: field, dir }]);
+        assert.deepEqual(sorted.table, expected, `table ${field} ${dir}`);
+        assert.deepEqual(sorted.grid, expected, `grid ${field} ${dir}`);
+      }
+      assert.equal(JSON.stringify(rows), before, `${field} leaves the source index untouched`);
+    }
+  } finally { h.close(); }
+});
+
+test('multi-column ordering includes candidates beyond the first 50 rows', () => {
+  const h = sortingHarness();
+  try {
+    const rows = [];
+    const expected = [];
+    for (let folder = 1; folder <= 25; folder++) {
+      rows.push(
+        item(`low-${folder}`, 1, { path: `Folder ${folder}`, title: 'Entry 1', visitCount: 3 }),
+        item(`two-${folder}`, 1, { path: `Folder ${folder}`, title: 'Entry 2', visitCount: 1 }),
+        item(`high-${folder}`, 1, { path: `Folder ${folder}`, title: 'Entry 1', visitCount: 9 })
+      );
+      expected.push(`high-${folder}`, `low-${folder}`, `two-${folder}`);
+    }
+    rows.reverse();
+    const sorted = h.sort(rows, [
+      { column: 'path', dir: 'asc' },
+      { column: 'title', dir: 'asc' },
+      { column: 'visitCount', dir: 'desc' },
+    ]);
+    assert.deepEqual(sorted.table, expected);
+    assert.deepEqual(sorted.grid, expected);
+    assert.equal(rows.slice(0, 50).some(row => row.id === expected[0]), false);
+
+    // Exercise the real table feed: it must receive the global ordering before
+    // taking its initial 50-row page, rather than sort an already truncated page.
+    const container = h.window.document.getElementById('panel');
+    container.innerHTML = '<div class="tabulator-tableholder"></div>';
+    const instance = { initialized: true, options: { layout: 'fitData' }, getSorters: () => h.api.tableSort().map(s => ({ field: s.column, dir: s.dir })) };
+    let initialRows, remaining;
+    Object.assign(h.context, {
+      canvasSearchTabulatorInstance: null,
+      canvasSearchTabulatorActiveMode: 'bookmark',
+      canvasSearchTabulatorActiveSpecialSortMode: null,
+      canvasSearchTabulatorPreSpecialSorts: null,
+      isCanvasSearchTabulatorReady: () => !!h.context.canvasSearchTabulatorInstance,
+      cancelCanvasSearchTabulatorLazyLoad: () => {},
+      initCanvasSearchTabulator: (_container, data) => { initialRows = data; h.context.canvasSearchTabulatorInstance = instance; },
+      updateCanvasTabulatorLoadMoreRow: count => { remaining = count; },
+      requestAnimationFrame: () => {},
+    });
+    h.load(['getCanvasTabulatorActiveModeKey', 'getCanvasTabulatorLayoutMode',
+      'getCanvasTabulatorPromotedField', 'getCanvasTabulatorColumnSchemaKey', 'feedCanvasSearchTabulatorData']);
+    const orderedItems = h.api.sortResults(rows);
+    h.context.feedCanvasSearchTabulatorData(container, orderedItems, '', true);
+    assert.deepEqual(ids(initialRows), expected.slice(0, 50));
+    assert.equal(remaining, 25);
+  } finally { h.close(); }
+});
+
+test('popover preserves aria-expanded across toolbar rerenders, traps Tab, scopes Escape, restores chip focus and freezes now once', () => {
+  const h = harness();
+  try {
+    const doc = h.window.document;
+    const panel = doc.getElementById('panel');
+    panel.innerHTML = h.api.buttonHtml();
+    panel.querySelector('.canvas-search-filter-btn').click();
+    assert.equal(panel.querySelector('.canvas-search-filter-btn').getAttribute('aria-expanded'), 'true');
+    assert.ok(doc.querySelector('.canvas-search-filter-presets[role="radiogroup"]'));
+    assert.equal(doc.querySelector('[data-time-key="created"][data-preset="all"]').getAttribute('role'), 'radio');
+    assert.equal(doc.querySelector('[data-time-key="created"][data-preset="all"]').getAttribute('aria-checked'), 'true');
+
+    panel.innerHTML = h.api.buttonHtml();
+    assert.equal(panel.querySelector('.canvas-search-filter-btn').getAttribute('aria-expanded'), 'true', 'async toolbar rebuild keeps aria-expanded true');
+
+    const pop = doc.getElementById('canvasSearchFilterPopover');
+    const focusables = Array.from(pop.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([type="hidden"])'));
+    focusables.at(-1).focus();
+    doc.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    assert.equal(doc.activeElement, focusables[0]);
+
+    const searchInput = doc.getElementById('searchInput');
+    searchInput.focus();
+    doc.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(pop.hidden, false, 'Escape in searchInput does not close open filter popover');
+
+    focusables[0].focus();
+    doc.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(pop.hidden, true);
+
+    Object.assign(h.api.state(), { onlyPinned: true, created: { preset: '7' } });
+    h.context.searchCanvasAndRender = () => {
+      panel.innerHTML = h.api.buttonHtml() + h.api.chipsHtml();
+    };
+    panel.innerHTML = h.api.buttonHtml() + h.api.chipsHtml();
+    const firstChip = panel.querySelector('[data-clear-search-filter="onlyPinned"]');
+    firstChip.focus();
+    firstChip.click();
+    assert.equal(doc.activeElement, panel.querySelector('[data-clear-search-filter="created"]'));
+    doc.activeElement.click();
+    assert.equal(doc.activeElement, panel.querySelector('.canvas-search-filter-btn'));
+
+    let dateReads = 0;
+    const RealDate = h.context.Date;
+    const timestamps = [
+      +new RealDate(2026, 11, 5, 23, 59, 59, 999),
+      +new RealDate(2026, 11, 6, 0, 0, 0, 1),
+      +new RealDate(2026, 11, 6, 0, 0, 0, 2),
+    ];
+    function MockDate(...args) {
+      if (!(this instanceof MockDate)) return RealDate();
+      if (args.length === 0) return new RealDate(timestamps[Math.min(dateReads++, timestamps.length - 1)]);
+      return new RealDate(...args);
+    }
+    Object.setPrototypeOf(MockDate, RealDate);
+    MockDate.prototype = RealDate.prototype;
+    h.context.Date = MockDate;
+    Object.assign(h.api.state(), { created: { preset: 'today' }, visited: { preset: 'today' }, counted: { preset: 'today' } });
+    const ctx = h.api.begin('', 'filter');
+    assert.equal(ctx.created.start, ctx.visited.start, 'created and visited share the same frozen now');
+    assert.equal(dateReads, 1, 'begin() samples current Date once');
   } finally { h.close(); }
 });

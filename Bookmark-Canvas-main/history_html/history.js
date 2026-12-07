@@ -15512,6 +15512,7 @@ function handleSearch(e) {
     if (!normalizedQuery) {
         cancelPendingMainSearchDebounce();
         if (currentView === 'canvas') {
+            window.CanvasSearchFilters?.syncCommand?.('', 'input');
             try {
                 if (typeof shouldShowEmptyQuerySuggestions === 'function' && typeof renderCanvasSearchSuggestions === 'function') {
                     if (shouldShowEmptyQuerySuggestions()) {
@@ -15554,6 +15555,7 @@ function performSearch(query) {
     const normalizedQuery = String(query || '').trim().toLowerCase();
     if (!normalizedQuery) {
         mainSearchRenderSeq += 1;
+        if (currentView === 'canvas') window.CanvasSearchFilters?.syncCommand?.('', 'input');
         if (currentView === 'canvas' && typeof searchUiState !== 'undefined' && (searchUiState.areaSearchScope || (window.CanvasSearchFilters && window.CanvasSearchFilters.active()))) {
             searchCanvasAndRender('', { source: 'input' });
             return;
