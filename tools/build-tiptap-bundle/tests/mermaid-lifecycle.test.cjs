@@ -883,6 +883,95 @@ const openTestLightbox = () => {
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test('lightbox suppresses sideways jitter during vertical trackpad panning and keeps deliberate diagonals', async () => {
+  const { overlay, wheel } = openTestLightbox();
+  const start = overlay.__getTranslate();
+  wheel({ deltaX: 0.6, deltaY: 8.5 });
+  wheel({ deltaX: -1.1, deltaY: 7.5 });
+  wheel({ deltaX: 0.3, deltaY: 0 });
+  const after = overlay.__getTranslate();
+  assert.equal(after.x, start.x);
+  assert.equal(after.y, start.y - 16);
+  await sleep(180);
+  assert.equal(overlay.__getTranslate().x, start.x, 'the inertia tail does not reintroduce sideways movement');
+  overlay.__closeLightbox();
+
+  const diagonal = openTestLightbox();
+  const before = diagonal.overlay.__getTranslate();
+  diagonal.wheel({ deltaX: 3.5, deltaY: 5.0 });
+  assert.equal(diagonal.overlay.__getTranslate().x, before.x - 3.5);
+  assert.equal(diagonal.overlay.__getTranslate().y, before.y - 5);
+  diagonal.overlay.__closeLightbox();
+});
+
+test('lightbox responds promptly to continuous shallow diagonal movement and reversals', () => {
+  const { overlay, wheel } = openTestLightbox();
+  const start = overlay.__getTranslate();
+  wheel({ deltaX: 0.4, deltaY: 6 });
+  wheel({ deltaX: 1, deltaY: 4 });
+  wheel({ deltaX: 1, deltaY: 4 });
+  assert.equal(overlay.__getTranslate().x, start.x - 2);
+  wheel({ deltaX: 1, deltaY: 4 });
+  assert.equal(overlay.__getTranslate().x, start.x - 3);
+  wheel({ deltaX: -1, deltaY: 4 });
+  assert.equal(overlay.__getTranslate().x, start.x - 2);
+  overlay.__closeLightbox();
+});
+
+test('lightbox panning does not measure viewport geometry on the wheel path', () => {
+  const { overlay, wheel } = openTestLightbox();
+  const viewport = overlay.querySelector('.canvas-mermaid-lightbox-viewport');
+  const original = viewport.getBoundingClientRect.bind(viewport);
+  let measurements = 0;
+  viewport.getBoundingClientRect = () => { measurements += 1; return original(); };
+  wheel({ deltaX: 1, deltaY: 4 });
+  assert.equal(measurements, 0, 'ordinary pan does not need a zoom anchor or layout read');
+  overlay.__closeLightbox();
+});
+
+test('lightbox follows trackpad input through gaps and reversals without adding its own momentum', async () => {
+  const { overlay, wheel } = openTestLightbox();
+  const start = overlay.__getTranslate();
+  wheel({ deltaX: 8.5, deltaY: 4.5 });
+  const first = overlay.__getTranslate();
+  assert.equal(first.x, start.x - 8.5);
+  assert.equal(first.y, start.y - 4.5);
+
+  // A gap in delivered wheel events does not mean that the fingers were lifted.
+  await sleep(120);
+  assert.deepEqual(overlay.__getTranslate(), first, 'the lightbox must not invent movement during an input gap');
+
+  wheel({ deltaX: -6.5, deltaY: -3.5 });
+  const reversed = overlay.__getTranslate();
+  assert.equal(reversed.x, first.x + 6.5);
+  assert.equal(reversed.y, first.y + 3.5);
+  await sleep(120);
+  assert.deepEqual(overlay.__getTranslate(), reversed, 'the previous direction must not keep moving after a turn');
+
+  // A whole-pixel, single-axis event can be an ambiguous trackpad tail.
+  wheel({ deltaY: 4 });
+  const integerTail = overlay.__getTranslate();
+  assert.equal(integerTail.y, reversed.y - 4);
+  await sleep(120);
+  assert.deepEqual(overlay.__getTranslate(), integerTail, 'a continuing integer event must not start mouse inertia');
+
+  // System momentum arrives as more wheel input and must still move the view.
+  wheel({ deltaX: -1.25, deltaY: -0.75 });
+  const momentum = overlay.__getTranslate();
+  assert.equal(momentum.x, integerTail.x + 1.25);
+  assert.equal(momentum.y, integerTail.y + 0.75);
+  overlay.__closeLightbox();
+});
+
+test('lightbox keeps its mouse-wheel inertia after separating trackpad input', async () => {
+  const { overlay, wheel } = openTestLightbox();
+  wheel({ deltaY: 40, deltaMode: 1 });
+  const afterWheel = overlay.__getTranslate();
+  await sleep(120);
+  assert.ok(overlay.__getTranslate().y < afterWheel.y, 'a discrete mouse wheel retains its existing inertia');
+  overlay.__closeLightbox();
+});
+
 test('lightbox: releasing the zoom modifier stops zooming at once; normal scrolling resumes right after the guard window', async () => {
   const { overlay, wheel } = openTestLightbox();
   const startScale = overlay.__getScale();

@@ -90,6 +90,50 @@ test('the floating toolbar stays fixed while the information view pans', () => {
   } finally { r.close(); }
 });
 
+test('information view does not add its own motion during a trackpad input gap', async () => {
+  const r = fixture();
+  try {
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+    const sheet = overlay.querySelector('.canvas-info-lightbox-sheet');
+    await new Promise(resolve => r.window.requestAnimationFrame(resolve));
+    const wheel = (deltaX, deltaY) => sheet.dispatchEvent(new r.window.WheelEvent('wheel', {
+      deltaX, deltaY, bubbles: true, cancelable: true
+    }));
+    const before = overlay.__getTranslate();
+    wheel(8.5, 4.5);
+    const after = overlay.__getTranslate();
+    assert.equal(after.x, before.x - 8.5);
+    assert.equal(after.y, before.y - 4.5);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.deepEqual(overlay.__getTranslate(), after);
+    wheel(-6.5, -3.5);
+    assert.equal(overlay.__getTranslate().x, after.x + 6.5);
+    assert.equal(overlay.__getTranslate().y, after.y + 3.5);
+    overlay.__closeLightbox();
+  } finally { r.close(); }
+});
+
+test('information view updates its inherited scale only when zoom changes', () => {
+  const r = fixture();
+  try {
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+    const sheet = overlay.querySelector('.canvas-info-lightbox-sheet');
+    const setProperty = sheet.style.setProperty.bind(sheet.style);
+    let scaleWrites = 0;
+    sheet.style.setProperty = (name, value, priority) => {
+      if (name === '--canvas-info-view-scale') scaleWrites += 1;
+      return setProperty(name, value, priority);
+    };
+    sheet.dispatchEvent(new r.window.WheelEvent('wheel', { deltaX: 8.5, deltaY: 4.5, bubbles: true, cancelable: true }));
+    assert.equal(scaleWrites, 0, 'panning should not invalidate a scale value inherited by the card');
+    overlay.__zoomAtPoint(100, 100, 1.25);
+    assert.equal(scaleWrites, 1, 'zoom must still update the scale-dependent controls');
+    overlay.__closeLightbox();
+  } finally { r.close(); }
+});
+
 test('wheel scrolling favors scrollable card content and yields to the lightbox at its edge', () => {
   for (const [cardClass, bodyClass, state] of [
     ['temp-canvas-node', 'temp-node-body', ''],
@@ -129,6 +173,74 @@ test('wheel scrolling favors scrollable card content and yields to the lightbox 
       overlay.__closeLightbox();
     } finally { r.close(); }
   }
+});
+
+test('vertical trackpad scrolling inside a resized card discards sideways jitter and preserves fractional movement', () => {
+  for (const [cardClass, bodyClass] of [
+    ['temp-canvas-node', 'temp-node-body'],
+    ['permanent-bookmark-section', 'permanent-section-body'],
+    ['md-canvas-node editing', 'md-canvas-editor']
+  ]) {
+    const r = fixture();
+    try {
+      const card = r.document.getElementById('one');
+      card.className = cardClass;
+      card.innerHTML = `<div class="${bodyClass}" style="overflow-x:auto;overflow-y:auto"><span>Content</span></div>`;
+      const body = card.querySelector(`.${bodyClass}`);
+      let top = 100;
+      Object.defineProperties(body, {
+        clientHeight: { get: () => 100 }, scrollHeight: { get: () => 400 },
+        clientWidth: { get: () => 300 }, scrollWidth: { get: () => 600 },
+        scrollTop: { get: () => top, set: value => { top = Math.round(value); } }
+      });
+      body.scrollLeft = 100;
+      r.run('openCanvasInfoOverview(document.getElementById("one"))');
+      const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+      const before = overlay.__getTranslate();
+      for (let i = 0; i < 5; i++) {
+        const wheel = new r.window.WheelEvent('wheel', { deltaX: 0.1, deltaY: 0.4, bubbles: true, cancelable: true });
+        body.firstElementChild.dispatchEvent(wheel);
+        assert.equal(wheel.defaultPrevented, true);
+      }
+      assert.equal(body.scrollLeft, 100, cardClass);
+      assert.equal(body.scrollTop, 102, `${cardClass} fractional wheel movement accumulates`);
+      assert.equal(overlay.__getTranslate().x, before.x);
+      assert.equal(overlay.__getTranslate().y, before.y);
+      const deliberate = new r.window.WheelEvent('wheel', { deltaX: 3.5, deltaY: 5, bubbles: true, cancelable: true });
+      body.firstElementChild.dispatchEvent(deliberate);
+      assert.equal(deliberate.defaultPrevented, false, `${cardClass} deliberate diagonal uses native scrolling`);
+      overlay.__closeLightbox();
+    } finally { r.close(); }
+  }
+});
+
+test('a sustained shallow trackpad turn scrolls the information card without staying locked vertically', () => {
+  const r = fixture();
+  try {
+    const card = r.document.getElementById('one');
+    card.innerHTML = '<div class="temp-node-body" style="overflow-x:auto;overflow-y:auto"><span>Content</span></div>';
+    const body = card.querySelector('.temp-node-body');
+    Object.defineProperties(body, {
+      clientHeight: { get: () => 100 }, scrollHeight: { get: () => 400 },
+      clientWidth: { get: () => 300 }, scrollWidth: { get: () => 600 }
+    });
+    body.scrollLeft = 100;
+    body.scrollTop = 100;
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+    const wheel = () => {
+      const event = new r.window.WheelEvent('wheel', { deltaX: 1, deltaY: 4, bubbles: true, cancelable: true });
+      body.firstElementChild.dispatchEvent(event);
+      return event;
+    };
+    assert.equal(wheel().defaultPrevented, true);
+    assert.equal(body.scrollLeft, 100);
+    assert.equal(wheel().defaultPrevented, true, 'the accumulated horizontal movement is applied to the card');
+    assert.equal(body.scrollLeft, 102);
+    assert.equal(body.scrollTop, 108);
+    assert.equal(wheel().defaultPrevented, false, 'continued diagonal movement returns to native scrolling');
+    overlay.__closeLightbox();
+  } finally { r.close(); }
 });
 
 test('pinch and configured zoom keys still zoom while the pointer is over scrollable content', () => {

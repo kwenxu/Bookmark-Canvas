@@ -158,6 +158,7 @@ function createPanHarness({
     extract('__getCanvasWheelPanTailCompensation'),
     extract('__getCanvasWheelDeltaModeScale'),
     extract('__normalizeCanvasWheelEventDeltas'),
+    extract('__filterCanvasTouchpadPan'),
     extract('__isLikelyCanvasDiscreteWheelEvent'),
     extract('__isCanvasDiscreteWheelEvent'),
     extract('__isMacDiscretePanWheelEvent'),
@@ -295,7 +296,7 @@ test('Shift + Wheel always obeys wheelHorizontalPanRate on macOS and Windows reg
   }
 });
 
-test('macOS genuine trackpad swipes (including momentum integer tail within 350ms) stay 1:1 on trackpadPanRate', () => {
+test('macOS trackpad swipes retain vertical 1:1 speed while removing slight horizontal drift', () => {
   const { api, makeWheel, advanceMs } = createPanHarness({
     isMac: true,
     wheelVerticalPanRate: 0.1,
@@ -307,7 +308,7 @@ test('macOS genuine trackpad swipes (including momentum integer tail within 350m
   assert.equal(api.__isCanvasPanTouchpadInput(swipe1), true);
   api.handleCanvasCustomScroll(swipe1);
   assert.equal(api.getAccum().pumpFrame, null, 'Trackpad bypasses discrete wheel pump');
-  assert.ok(Math.abs(api.getState().panOffsetX - (-1.25 * 1.5)) < 1e-9);
+  assert.equal(api.getState().panOffsetX, 0);
   assert.ok(Math.abs(api.getState().panOffsetY - (-6.5 * 1.5)) < 1e-9);
 
   // Momentum tail frame landing on integer single-axis within 350ms stays on trackpad
@@ -321,6 +322,103 @@ test('macOS genuine trackpad swipes (including momentum integer tail within 350m
   advanceMs(400);
   const laterMouseNotch = makeWheel({ deltaX: 0, deltaY: 12 });
   assert.equal(api.__isCanvasPanTouchpadInput(laterMouseNotch), false);
+});
+
+test('nearly vertical trackpad streams suppress sideways jitter and tiny momentum tails across platforms', () => {
+  for (const platform of [{ isMac: true }, { isMac: false, isWindows: true }, { isMac: false, isLinux: true }]) {
+    const { api, makeWheel, advanceMs } = createPanHarness(platform);
+    for (const [dx, dy] of [[0.6, 8.5], [-1.2, 7.5], [0.8, 5.5], [-0.4, 2.0], [0.3, 0]]) {
+      api.handleCanvasCustomScroll(makeWheel({ deltaX: dx, deltaY: dy }));
+      advanceMs(16);
+    }
+    assert.equal(api.getState().panOffsetX, 0, JSON.stringify(platform));
+    assert.ok(Math.abs(api.getState().panOffsetY + 23.5) < 1e-9, JSON.stringify(platform));
+  }
+});
+
+test('intentional diagonal movement, horizontal turns, and a new gesture are not locked out', () => {
+  const first = createPanHarness();
+  first.api.handleCanvasCustomScroll(first.makeWheel({ deltaX: 0.5, deltaY: 6.5 }));
+  first.advanceMs(16);
+  first.api.handleCanvasCustomScroll(first.makeWheel({ deltaX: 4.5, deltaY: 7.0 }));
+  assert.equal(first.api.getState().panOffsetX, -4.5, 'clear diagonal responds immediately');
+
+  const turning = createPanHarness();
+  turning.api.handleCanvasCustomScroll(turning.makeWheel({ deltaX: 0.4, deltaY: 6.0 }));
+  for (let i = 0; i < 5; i++) {
+    turning.advanceMs(16);
+    turning.api.handleCanvasCustomScroll(turning.makeWheel({ deltaX: 0.8, deltaY: 0 }));
+  }
+  assert.ok(Math.abs(turning.api.getState().panOffsetX + 4) < 1e-9, 'slow horizontal turn recovers accumulated movement');
+
+  const next = createPanHarness();
+  next.api.handleCanvasCustomScroll(next.makeWheel({ deltaX: 0.4, deltaY: 6.0 }));
+  next.advanceMs(200);
+  next.api.handleCanvasCustomScroll(next.makeWheel({ deltaX: 0.5, deltaY: 0 }));
+  assert.equal(next.api.getState().panOffsetX, -0.5, 'a later horizontal gesture starts immediately');
+});
+
+test('continuous trackpad turns respond promptly while vertical jitter stays filtered', () => {
+  for (const platform of [{ isMac: true }, { isMac: false, isWindows: true }, { isMac: false, isLinux: true }]) {
+    const { api, makeWheel, advanceMs } = createPanHarness(platform);
+    const pan = (dx, dy) => {
+      advanceMs(8);
+      api.handleCanvasCustomScroll(makeWheel({ deltaX: dx, deltaY: dy }));
+    };
+
+    pan(0.4, 6);
+    pan(1.0, 4);
+    assert.equal(api.getState().panOffsetX, 0, 'one shallow diagonal sample remains protected against jitter');
+    pan(1.0, 4);
+    assert.equal(api.getState().panOffsetX, -2, 'a sustained shallow diagonal is released after two samples');
+    pan(1.0, 4);
+    assert.equal(api.getState().panOffsetX, -3, 'the rest of the diagonal follows immediately');
+    pan(-1.0, 4);
+    assert.equal(api.getState().panOffsetX, -2, 'a reversal during the same diagonal responds immediately');
+
+    pan(0.3, 6);
+    pan(-0.5, 6);
+    assert.equal(api.getState().panOffsetX, -2, 'returning to vertical restores sideways jitter filtering');
+  }
+});
+
+test('a slow turn from vertical to horizontal is released without waiting for four pixels', () => {
+  const { api, makeWheel, advanceMs } = createPanHarness();
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 0.3, deltaY: 6 }));
+  advanceMs(8);
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 0.8, deltaY: 0 }));
+  assert.equal(api.getState().panOffsetX, 0, 'an isolated tiny tail is still filtered');
+  advanceMs(8);
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 0.8, deltaY: 0 }));
+  assert.ok(Math.abs(api.getState().panOffsetX + 1.6) < 1e-9, 'two consistent samples start the turn');
+  advanceMs(8);
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: -0.8, deltaY: 0 }));
+  assert.ok(Math.abs(api.getState().panOffsetX + 0.8) < 1e-9, 'reversing direction takes effect immediately');
+});
+
+test('a gesture that starts diagonally keeps following as it turns towards vertical', () => {
+  const { api, makeWheel, advanceMs } = createPanHarness();
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 3, deltaY: 4 }));
+  advanceMs(8);
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 1, deltaY: 4 }));
+  assert.equal(api.getState().panOffsetX, -4, 'a shallow turn continues without a new detection delay');
+  advanceMs(8);
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: -1, deltaY: 4 }));
+  assert.equal(api.getState().panOffsetX, -3, 'direction reversals remain responsive');
+  advanceMs(8);
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 0.3, deltaY: 6 }));
+  assert.equal(api.getState().panOffsetX, -3, 'a clearly vertical stroke restores drift filtering');
+});
+
+test('Shift+wheel and a discrete mouse wheel retain their established horizontal behavior', () => {
+  const { api, makeWheel, advanceMs } = createPanHarness({ isMac: true, wheelHorizontalPanRate: 1 });
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 0.4, deltaY: 6.0 }));
+  advanceMs(16);
+  api.handleCanvasCustomScroll(makeWheel({ deltaY: 10, shiftKey: true }));
+  assert.equal(api.getState().panOffsetX, -4);
+  advanceMs(16);
+  api.handleCanvasCustomScroll(makeWheel({ deltaX: 12, wheelDelta: 120, wheelDeltaX: 120 }));
+  assert.ok(Math.abs(api.getState().panOffsetX + 8.8) < 1e-9);
 });
 
 test('Windows discrete wheel scales proportionally with wheelVerticalPanRate and settles identically across 60Hz and 120Hz', () => {

@@ -20148,9 +20148,15 @@ function __openCanvasMermaidLightbox(wrapper, options = {}) {
         zoomDisplay.textContent = nextText;
     };
 
+    let lastAppliedInfoScale = null;
     const applyTransform = (immediateDisplay = false) => {
         content.style.transform = `translate3d(${translateX}px, ${translateY}px, 0) scale(${scale})`;
-        if (isInfo) sheet.style.setProperty('--canvas-info-view-scale', String(scale));
+        // The value is inherited through the entire card; panning alone must
+        // not repeatedly invalidate its descendants' styles.
+        if (isInfo && scale !== lastAppliedInfoScale) {
+            sheet.style.setProperty('--canvas-info-view-scale', String(scale));
+            lastAppliedInfoScale = scale;
+        }
         syncZoomDisplay(immediateDisplay);
     };
 
@@ -20782,19 +20788,37 @@ function __openCanvasMermaidLightbox(wrapper, options = {}) {
         e.stopPropagation();
     };
 
-    const canScrollInfoContent = (event) => {
+    const infoPanAxis = {};
+    const infoScrollRemainders = new WeakMap();
+    const findInfoScrollTargets = (event, deltaX, deltaY) => {
         const target = event.target && event.target.nodeType === 1 ? event.target : event.target && event.target.parentElement;
         const card = target && target.closest('.canvas-info-lightbox-card');
-        if (!card || !viewport.contains(card)) return false;
-        const dx = event.deltaX || (event.shiftKey ? event.deltaY : 0);
-        const dy = event.shiftKey && !event.deltaX ? 0 : event.deltaY;
+        const result = { horizontal: null, vertical: null };
+        if (!card || !viewport.contains(card)) return result;
+        const dx = deltaX || (event.shiftKey ? deltaY : 0);
+        const dy = event.shiftKey && !deltaX ? 0 : deltaY;
+        if (!dx && !dy) return result;
         const canMove = (position, limit, delta) => limit > 1 && (delta < 0 ? position > 0.5 : delta > 0 && position < limit - 0.5);
         for (let element = target; element && element !== card; element = element.parentElement) {
             const style = window.getComputedStyle(element);
-            if (/^(auto|scroll|overlay)$/.test(style.overflowX) && canMove(element.scrollLeft, element.scrollWidth - element.clientWidth, dx)) return true;
-            if (/^(auto|scroll|overlay)$/.test(style.overflowY) && canMove(element.scrollTop, element.scrollHeight - element.clientHeight, dy)) return true;
+            if (!result.horizontal && /^(auto|scroll|overlay)$/.test(style.overflowX) && canMove(element.scrollLeft, element.scrollWidth - element.clientWidth, dx)) result.horizontal = element;
+            if (!result.vertical && /^(auto|scroll|overlay)$/.test(style.overflowY) && canMove(element.scrollTop, element.scrollHeight - element.clientHeight, dy)) result.vertical = element;
+            if (result.horizontal && result.vertical) break;
         }
-        return false;
+        return result;
+    };
+    const scrollInfoAxis = (element, axis, delta) => {
+        if (!element || !delta) return;
+        let residual = infoScrollRemainders.get(element);
+        if (!residual) { residual = { x: 0, y: 0, left: element.scrollLeft, top: element.scrollTop }; infoScrollRemainders.set(element, residual); }
+        const property = axis === 'x' ? 'scrollLeft' : 'scrollTop';
+        const previous = axis === 'x' ? 'left' : 'top';
+        const old = element[property];
+        if (Math.abs(old - residual[previous]) > 0.5) residual[axis] = 0;
+        const desired = old + delta + residual[axis];
+        element[property] = desired;
+        residual[axis] = Math.max(-1, Math.min(1, desired - element[property]));
+        residual[previous] = element[property];
     };
 
     const onWheel = (e) => {
@@ -20848,11 +20872,43 @@ function __openCanvasMermaidLightbox(wrapper, options = {}) {
         const isModifierZoom = !isPinch && (physicalZoomKeyDown || (!distrustEventModifiers && eventCarriesZoomKey));
         const isZoom = isPinch || isModifierZoom;
 
-        // Let the browser scroll a card's own content first; zoom gestures and
-        // wheels that reach an edge continue through the lightbox canvas.
-        if (isInfo && !isZoom && canScrollInfoContent(e)) {
-            cancelAllZoomAnimations();
-            return;
+        const normalized = (typeof __normalizeCanvasWheelEventDeltas === 'function')
+            ? __normalizeCanvasWheelEventDeltas(e)
+            : { deltaX: e.deltaX || 0, deltaY: e.deltaY || 0 };
+        let panDeltas = normalized;
+        let isPanTouchpad = false;
+        if (isZoom) {
+            infoPanAxis.lastTime = 0;
+            infoPanAxis.vertical = false;
+            infoPanAxis.pendingX = 0;
+        } else {
+            isPanTouchpad = typeof __isCanvasPanTouchpadInput === 'function'
+                ? __isCanvasPanTouchpadInput(e, normalized)
+                : Number(e.deltaMode) === 0 && !e.shiftKey && ((!Number.isInteger(e.deltaX) || !Number.isInteger(e.deltaY)) || (!!e.deltaX && !!e.deltaY));
+            if (isPanTouchpad && typeof __hasCanvasTouchpadPanSignature === 'function' && __hasCanvasTouchpadPanSignature(e, normalized) && CanvasState.touchpadState) {
+                CanvasState.touchpadState.lastSignatureTime = now;
+            }
+            panDeltas = __filterCanvasTouchpadPan(infoPanAxis, e, normalized, isPanTouchpad, now);
+            // Integer tail events may belong to the same trackpad stream even
+            // when the individual event is ambiguous to the input classifier.
+            isPanTouchpad = isPanTouchpad || infoPanAxis.lastTime === now;
+            if (infoPanAxis.vertical && panDeltas.deltaX === 0 && panDeltas.deltaY !== 0) panInertiaVelocityX = 0;
+
+            // Native scrolling retains its usual momentum. When sideways noise
+            // is filtered, apply the remaining deltas to the same content so
+            // the browser cannot reintroduce the discarded horizontal motion.
+            if (isInfo) {
+                const targets = findInfoScrollTargets(e, panDeltas.deltaX, panDeltas.deltaY);
+                if (targets.horizontal || targets.vertical) {
+                    cancelAllZoomAnimations();
+                    if (panDeltas.deltaX !== normalized.deltaX) {
+                        e.preventDefault();
+                        scrollInfoAxis(targets.horizontal, 'x', panDeltas.deltaX);
+                        scrollInfoAxis(targets.vertical, 'y', panDeltas.deltaY);
+                    }
+                    return;
+                }
+            }
         }
         e.preventDefault();
 
@@ -20869,16 +20925,12 @@ function __openCanvasMermaidLightbox(wrapper, options = {}) {
             else zoomedWithModifier = false;
         }
 
-        // 1. 标准化滚轮增量 (Pixel, Line, Page 跨平台统一)
-        const normalized = (typeof __normalizeCanvasWheelEventDeltas === 'function')
-            ? __normalizeCanvasWheelEventDeltas(e)
-            : { deltaX: e.deltaX || 0, deltaY: e.deltaY || 0 };
-
-        const vpRect = getViewportRect();
-        const cx = e.clientX - vpRect.left;
-        const cy = e.clientY - vpRect.top;
-
         if (isZoom) {
+            // Panning needs no anchor. Measure the viewport only for zoom so a
+            // wheel input does not force layout after earlier visual updates.
+            const vpRect = getViewportRect();
+            const cx = e.clientX - vpRect.left;
+            const cy = e.clientY - vpRect.top;
             // 取消平移动画与惯性
             if (panInertiaFrame) {
                 cancelAnimationFrame(panInertiaFrame);
@@ -20962,9 +21014,9 @@ function __openCanvasMermaidLightbox(wrapper, options = {}) {
             }
         } else {
             cancelLightboxPinchZoomInertia();
-            // ====== 平移/垂直滚动管线 (直接位移 + 主画布同款 0.84 阻尼惯性平移) ======
-            let horizontalDelta = normalized.deltaX;
-            let verticalDelta = normalized.deltaY;
+            // ====== 平移/垂直滚动管线 ======
+            let horizontalDelta = panDeltas.deltaX;
+            let verticalDelta = panDeltas.deltaY;
 
             // Shift + 滚轮 横向滚动
             if (e.shiftKey) {
@@ -20995,18 +21047,25 @@ function __openCanvasMermaidLightbox(wrapper, options = {}) {
                 translateY += panDeltaY;
                 applyTransform();
 
-                // 累积平移速度采样 (复用主画布 WHEEL_PAN_INERTIA_SAMPLE_BLEND: 0.72)
-                const blend = 0.72;
-                lastPanDeltaX = (lastPanDeltaX * (1 - blend)) + (panDeltaX * blend);
-                lastPanDeltaY = (lastPanDeltaY * (1 - blend)) + (panDeltaY * blend);
-                lastPanTime = Date.now();
+                if (isPanTouchpad) {
+                    // The OS already sends its momentum as wheel events. A
+                    // timer cannot distinguish a delivery gap from fingers up.
+                    lastPanDeltaX = 0;
+                    lastPanDeltaY = 0;
+                    lastPanTime = 0;
+                } else {
+                    // Preserve the existing mouse-wheel inertia behavior.
+                    const blend = 0.72;
+                    lastPanDeltaX = (lastPanDeltaX * (1 - blend)) + (panDeltaX * blend);
+                    lastPanDeltaY = (lastPanDeltaY * (1 - blend)) + (panDeltaY * blend);
+                    lastPanTime = Date.now();
+                }
 
-                // 滚动停止 60ms 后启动平滑惯性减速拖尾
                 if (wheelScrollEndTimer) clearTimeout(wheelScrollEndTimer);
                 wheelScrollEndTimer = setTimeout(() => {
                     wheelScrollEndTimer = null;
                     viewport.classList.remove('is-scrolling');
-                    startLightboxInertiaPan();
+                    if (!isPanTouchpad) startLightboxInertiaPan();
                 }, 60);
             }
         }
@@ -36670,6 +36729,91 @@ function __normalizeCanvasWheelEventDeltas(event) {
     };
 }
 
+// Suppress incidental sideways drift during vertical gestures while letting
+// consistent diagonal movement and turns take over within the same gesture.
+function __filterCanvasTouchpadPan(state, event, deltas, isTouchpad, now = Date.now()) {
+    const dx = Number(deltas && deltas.deltaX) || 0;
+    const dy = Number(deltas && deltas.deltaY) || 0;
+    if (!state || !event) return { deltaX: dx, deltaY: dy };
+    const gap = now - (Number(state.lastTime) || 0);
+    const continuous = state.lastTime > 0 && gap >= 0 && gap <= 180;
+    const rawWheel = Math.abs(Number(event.wheelDelta) || 0);
+    const discrete = rawWheel >= 120 && rawWheel % 120 === 0;
+    const continuation = continuous && Number(event.deltaMode) === 0 && !event.shiftKey && !discrete && Math.max(Math.abs(dx), Math.abs(dy)) < 64;
+    if (!isTouchpad && !continuation) {
+        state.lastTime = 0;
+        state.vertical = false;
+        state.freePan = false;
+        state.pendingX = 0;
+        state.pendingCount = 0;
+        return { deltaX: dx, deltaY: dy };
+    }
+    if (!continuous) {
+        state.vertical = false;
+        state.freePan = false;
+        state.pendingX = 0;
+        state.pendingCount = 0;
+    }
+    state.lastTime = now;
+    const absX = Math.abs(dx), absY = Math.abs(dy);
+
+    // Once a turn is established, follow both axes immediately until the
+    // input becomes clearly vertical again. This also allows fast reversals.
+    if (state.freePan) {
+        if (!(absY > 0 && absX <= absY * 0.12)) return { deltaX: dx, deltaY: dy };
+        state.freePan = false;
+        state.vertical = true;
+        state.pendingX = 0;
+        state.pendingCount = 0;
+    }
+
+    if (absY > 0 && absX <= absY * 0.35) {
+        state.vertical = true;
+        // A consistent shallow diagonal is meaningful even though any single
+        // event resembles vertical jitter; do not discard it indefinitely.
+        if (absX < Math.max(0.25, absY * 0.24)) {
+            state.pendingX = 0;
+            state.pendingCount = 0;
+            return { deltaX: 0, deltaY: dy };
+        }
+    }
+    if (!state.vertical) {
+        if (absX && (absY === 0 || absX >= Math.max(0.6, absY * 0.4))) state.freePan = true;
+        return { deltaX: dx, deltaY: dy };
+    }
+    if (!absX) return { deltaX: dx, deltaY: dy };
+
+    // Strong diagonal input or a clear horizontal turn should respond at once.
+    if ((absY > 0 && absX >= Math.max(0.6, absY * 0.4)) || (absY === 0 && absX >= 1.5)) {
+        const previous = Number(state.pendingX) || 0;
+        const pending = previous * dx > 0 ? previous : 0;
+        state.vertical = false;
+        state.freePan = true;
+        state.pendingX = 0;
+        state.pendingCount = 0;
+        return { deltaX: dx + pending, deltaY: dy };
+    }
+    // Ignore an isolated tail but release two consistent samples promptly.
+    // Reversals start a fresh sample rather than cancelling an earlier turn.
+    const previous = Number(state.pendingX) || 0;
+    if (previous * dx <= 0) {
+        state.pendingX = dx;
+        state.pendingCount = 1;
+    } else {
+        state.pendingX = previous + dx;
+        state.pendingCount = (Number(state.pendingCount) || 0) + 1;
+    }
+    if (state.pendingCount >= 2 && Math.abs(state.pendingX) >= 1.5) {
+        const pending = state.pendingX;
+        state.vertical = false;
+        state.freePan = true;
+        state.pendingX = 0;
+        state.pendingCount = 0;
+        return { deltaX: pending, deltaY: dy };
+    }
+    return { deltaX: 0, deltaY: dy };
+}
+
 function __isLikelyCanvasDiscreteWheelEvent(event) {
     if (!event) return false;
     const mode = Number(event.deltaMode);
@@ -42183,6 +42327,7 @@ function __startWinWheelPanPump() {
 }
 
 function __cancelCanvasWheelPanMotion() {
+    if (CanvasState.touchpadState) CanvasState.touchpadState.panAxisFilter = null;
     if (scrollStopTimer) {
         clearTimeout(scrollStopTimer);
         scrollStopTimer = null;
@@ -47178,9 +47323,15 @@ function handleCanvasCustomScroll(event) {
     if (isTouchpad && __hasCanvasTouchpadPanSignature(event, normalizedWheel) && CanvasState.touchpadState) {
         CanvasState.touchpadState.lastSignatureTime = Date.now();
     }
+    const axisState = CanvasState.touchpadState && (CanvasState.touchpadState.panAxisFilter || (isTouchpad ? (CanvasState.touchpadState.panAxisFilter = {}) : null));
+    if (axisState) {
+        const filtered = __filterCanvasTouchpadPan(axisState, event, { deltaX: horizontalDelta, deltaY: verticalDelta }, isTouchpad);
+        horizontalDelta = filtered.deltaX;
+        verticalDelta = filtered.deltaY;
+    }
     // While dragging a card, preserve horizontal trackpad momentum through
     // the drag surface. Vertical momentum remains on the native stream.
-    const dragTrackpadHorizontalInertia = isDraggingCanvasNode && isTouchpad && (
+    const dragTrackpadHorizontalInertia = isDraggingCanvasNode && isTouchpad && !(axisState && axisState.vertical) && (
         Math.abs(horizontalDelta) > 0.5 || preserveDragHorizontalInertia
     );
     const panInertiaInputType = dragTrackpadHorizontalInertia
@@ -47382,6 +47533,7 @@ function handleCanvasCustomScroll(event) {
             }, { throttleKey: 'wheel-pan-no-update', throttleMs: 120 });
         }
         __resetCanvasPanInertiaSample();
+        if (normalizedWheel.deltaX || normalizedWheel.deltaY) event.preventDefault();
     }
 }
 
@@ -51959,6 +52111,10 @@ function createCanvasOtherSettingsModal() {
     const defaultMagnetHint = isEn
         ? `Default restore: M1 (X=${DEFAULT_PERF_BASELINE.enterLowDetail}%, Y=${defaultM1Speed}%), M2 (X=50%, Y=${defaultM2Speed}%).`
         : `默认还原：磁1（X=${DEFAULT_PERF_BASELINE.enterLowDetail}%，Y=${defaultM1Speed}%），磁2（X=50%，Y=${defaultM2Speed}%）。`;
+    const touchpadScrollHelp = (typeof window !== 'undefined' && window.i18n && window.i18n.canvasHelpTouchpadScrollTooltip
+        && window.i18n.canvasHelpTouchpadScrollTooltip[isEn ? 'en' : 'zh_CN']) || (isEn
+        ? 'Due to web platform input limits, keeping two fingers on the trackpad while continuously changing direction (e.g. circling) may drop frames.\nTip: swipe in short strokes (lift your fingers between swipes), or use "<u>Space / Ctrl + drag</u>" for the smoothest panning.'
+        : '受 Web 平台输入机制限制，双指一直贴住触控板连续变向（如画圈）时，画面可能出现掉帧卡顿。\n推荐「一下一下」地间隔滑动（滑动后手指自然抬起），或改用「<u>空格 / Ctrl + 左键拖动</u>」平移画布，可获得最顺滑的体验。');
 
     modal.innerHTML = `
         <div class="modal-content other-settings-modal">
@@ -52002,7 +52158,13 @@ function createCanvasOtherSettingsModal() {
                             </div>
                         </div>
                         <div class="other-settings-field">
-                            <div class="other-settings-field-label">${isEn ? 'Trackpad <span class="other-field-subnote">(Two-finger)</span>' : '触控板<span class="other-field-subnote">（双指滑动）</span>'}</div>
+                            <div class="other-settings-field-label" style="display: flex; align-items: center; gap: 4px;">
+                                <span>${isEn ? 'Trackpad <span class="other-field-subnote">(Two-finger)</span>' : '触控板<span class="other-field-subnote">（双指滑动）</span>'}</span>
+                                <button type="button" class="perf-help-btn" id="otherTrackpadPanHelpBtn" aria-label="${isEn ? 'About two-finger scrolling' : '双指滑动说明'}" aria-controls="otherTrackpadPanHelpPopover" aria-expanded="false"><i class="fas fa-question-circle" aria-hidden="true"></i></button>
+                                <div class="perf-help-popover" id="otherTrackpadPanHelpPopover" role="tooltip" style="white-space: normal; font-weight: normal; box-sizing: border-box; width: min(320px, calc(100vw - 16px));">
+                                    <div class="perf-help-popover-content">${touchpadScrollHelp.replace(/\n/g, '<br>')}</div>
+                                </div>
+                            </div>
                             <div class="other-settings-field-control">
                                 <input
                                     type="number"
@@ -52296,6 +52458,9 @@ function createCanvasOtherSettingsModal() {
     const zoomMagnetHelpBtn = modal.querySelector('#otherZoomMagnetHelpBtn');
     const zoomMagnetHelpPopover = modal.querySelector('#otherZoomMagnetHelpPopover');
     bindOtherHelpPopover(zoomMagnetHelpBtn, zoomMagnetHelpPopover, 'top');
+    const trackpadPanHelpBtn = modal.querySelector('#otherTrackpadPanHelpBtn');
+    const trackpadPanHelpPopover = modal.querySelector('#otherTrackpadPanHelpPopover');
+    bindOtherHelpPopover(trackpadPanHelpBtn, trackpadPanHelpPopover, 'right');
 
     const minZoomInput = modal.querySelector('#otherInputMinZoom');
     if (minZoomInput) {
@@ -52465,14 +52630,26 @@ function createCanvasOtherSettingsModal() {
             }
         });
     }
+    function hideOtherHelpPopovers() {
+        modal.querySelectorAll('.perf-help-popover.show').forEach(p => p.classList.remove('show'));
+        modal.querySelectorAll('.perf-help-btn[aria-expanded="true"]').forEach(btn => btn.setAttribute('aria-expanded', 'false'));
+    }
     function bindOtherHelpPopover(btn, popover, position = 'bottom') {
         if (!btn || !popover) return;
         const showHelp = () => {
-            modal.querySelectorAll('.perf-help-popover.show').forEach(p => p.classList.remove('show'));
+            hideOtherHelpPopovers();
             const rect = btn.getBoundingClientRect();
             if (position === 'right') {
-                popover.style.top = (rect.top - 8) + 'px';
-                popover.style.left = (rect.right + 8) + 'px';
+                const popWidth = popover.offsetWidth;
+                const popHeight = popover.offsetHeight;
+                let left = rect.right + 8;
+                if (left + popWidth > window.innerWidth - 8) {
+                    left = rect.left - popWidth - 8;
+                    if (left < 8) left = Math.max(8, window.innerWidth - popWidth - 8);
+                }
+                const top = Math.max(8, Math.min(rect.top, window.innerHeight - popHeight - 8));
+                popover.style.top = top + 'px';
+                popover.style.left = left + 'px';
             } else if (position === 'top') {
                 const parentRect = btn.parentElement ? btn.parentElement.getBoundingClientRect() : rect;
                 popover.style.top = (parentRect.top - popover.offsetHeight - 8) + 'px';
@@ -52482,11 +52659,13 @@ function createCanvasOtherSettingsModal() {
                 popover.style.left = rect.left + 'px';
             }
             popover.classList.add('show');
+            if (btn.hasAttribute('aria-expanded')) btn.setAttribute('aria-expanded', 'true');
         };
         btn.addEventListener('click', (e) => {
+            e.preventDefault();
             e.stopPropagation();
             if (popover.classList.contains('show')) {
-                popover.classList.remove('show');
+                hideOtherHelpPopovers();
             } else {
                 showHelp();
             }
@@ -52497,9 +52676,19 @@ function createCanvasOtherSettingsModal() {
     modal.addEventListener('click', (e) => {
         if (!e || !e.target || typeof e.target.closest !== 'function') return;
         if (!e.target.closest('.perf-help-btn') && !e.target.closest('.perf-help-popover')) {
-            modal.querySelectorAll('.perf-help-popover.show').forEach(p => p.classList.remove('show'));
+            hideOtherHelpPopovers();
         }
     });
+    modal.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || !modal.querySelector('.perf-help-popover.show')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        hideOtherHelpPopovers();
+    });
+    const otherModalBody = modal.querySelector('.modal-body');
+    if (otherModalBody) otherModalBody.addEventListener('scroll', () => {
+        if (trackpadPanHelpPopover && trackpadPanHelpPopover.classList.contains('show')) hideOtherHelpPopovers();
+    }, { passive: true });
 
     const globalLinearSmoothToggle = modal.querySelector('#otherGlobalLinearSmoothToggle');
     const magnetToggleRow = modal.querySelector('#otherMagnetToggleRow');

@@ -54,7 +54,7 @@ module.exports = function loadCanvasRuntime({ platform } = {}) {
     '__normalizeMermaidDiagramKeyword', 'renderCanvasMermaidDiagrams', 'enhanceCanvasMarkdownTables',
     '__deselectCanvasMermaidDiagram', '__selectCanvasMermaidDiagram',
     '__focusTiptapMermaidCodeBlock', '__resolveCanvasTableCellTarget', '__focusTiptapTableNode', '__focusTiptapAtEditTarget',
-    '__triggerDiagramParentEdit', '__getCanvasMermaidLightboxZoomKeyName', '__updateCanvasMermaidLightboxHint',
+    '__triggerDiagramParentEdit', '__filterCanvasTouchpadPan', '__getCanvasMermaidLightboxZoomKeyName', '__updateCanvasMermaidLightboxHint',
     '__ensureCanvasMermaidLightboxOverlay', '__openCanvasMermaidLightbox',
     '__bindCanvasMermaidSelectionClear',
     '__isHeadingNode', '__getHeadingLevel', '__applyHeadingCollapse', '__postProcessCanvasObservationDom', '__handleHeadingCollapseClick',
