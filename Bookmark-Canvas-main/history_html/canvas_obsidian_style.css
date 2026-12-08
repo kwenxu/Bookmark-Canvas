@@ -1364,7 +1364,7 @@ body.canvas-scrollbar-dragging * {
     color: #9ca3af;
 }
 
-/* 懒加载操作按钮组容器 */
+/* Batch loading controls share the same neutral theme across lists and trees. */
 .tree-lazy-actions-container {
     display: flex;
     flex-wrap: wrap;
@@ -1372,128 +1372,81 @@ body.canvas-scrollbar-dragging * {
     margin: 6px 0 6px 20px;
 }
 
-/* "加载更多"按钮样式 */
-.tree-load-more,
-.tree-load-all {
+:is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root,
+    .lazy-load-btn, .search-load-more-btn, .canvas-tabulator-load-more-btn,
+    .canvas-tag-bucket-load-more-btn, .canvas-tag-bucket-collapse-btn, button.tag-popover-more) {
+    box-sizing: border-box;
+    min-width: 0;
+    border: 1px solid var(--border-color, #e4e4e7);
+    border-radius: 6px;
+    background: var(--bg-secondary, #fafafa);
+    color: var(--text-secondary, #52525b);
+    box-shadow: none;
+    cursor: pointer;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+
+:is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root,
+    .lazy-load-btn, .search-load-more-btn, .canvas-tabulator-load-more-btn,
+    .canvas-tag-bucket-load-more-btn, .canvas-tag-bucket-collapse-btn, button.tag-popover-more):hover:not(:disabled) {
+    background: var(--bg-tertiary, #f5f5f7);
+    border-color: var(--text-tertiary, #a1a1aa);
+    color: var(--text-primary, #18181b);
+    transform: none;
+}
+
+:is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root,
+    .lazy-load-btn, .search-load-more-btn, .canvas-tabulator-load-more-btn,
+    .canvas-tag-bucket-load-more-btn, .canvas-tag-bucket-collapse-btn, button.tag-popover-more):active {
+    transform: none;
+}
+
+:is([data-theme="dark"], body.dark-mode) :is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root,
+    .lazy-load-btn, .search-load-more-btn, .canvas-tabulator-load-more-btn,
+    .canvas-tag-bucket-load-more-btn, .canvas-tag-bucket-collapse-btn, button.tag-popover-more) {
+    border-color: var(--border-color, #3a3b3c);
+    background: var(--bg-secondary, #242526);
+    color: var(--text-secondary, #b0b3b8);
+}
+
+:is([data-theme="dark"], body.dark-mode) :is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root,
+    .lazy-load-btn, .search-load-more-btn, .canvas-tabulator-load-more-btn,
+    .canvas-tag-bucket-load-more-btn, .canvas-tag-bucket-collapse-btn, button.tag-popover-more):hover:not(:disabled) {
+    background: var(--bg-tertiary, #3a3b3c);
+    border-color: var(--text-tertiary, #8a8d91);
+    color: var(--text-primary, #e4e6eb);
+}
+
+:is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root,
+    .lazy-load-btn, .search-load-more-btn, .canvas-tabulator-load-more-btn,
+    .canvas-tag-bucket-load-more-btn, .canvas-tag-bucket-collapse-btn, button.tag-popover-more):focus-visible {
+    outline: 2px solid var(--accent-primary, #2563eb);
+    outline-offset: 2px;
+}
+
+:is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root) {
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 6px 12px;
     margin: 4px 0 4px 20px;
     font-size: 12px;
-    color: var(--accent-primary, #2563eb);
-    background: var(--bg-secondary, #f9fafb);
-    border: 1px dashed var(--border-color, #e5e7eb);
-    border-radius: 6px;
-    cursor: pointer;
-    transition: all 0.15s ease;
     user-select: none;
 }
-
-.tree-load-more:hover,
-.tree-load-all:hover {
-    background: var(--accent-primary-light, #eff6ff);
-    border-color: var(--accent-primary, #2563eb);
-    transform: translateX(2px);
-}
-
-.tree-load-more i,
-.tree-load-all i {
+.tree-load-more-root { margin: 6px 0; }
+:is(.tree-load-more, .tree-load-all, .tree-load-less, .tree-load-more-root) i {
     font-size: 10px;
-    opacity: 0.7;
+    opacity: .7;
 }
-
-[data-theme="dark"] .tree-load-more,
-[data-theme="dark"] .tree-load-all {
-    background: #1f2937;
-    border-color: #374151;
-    color: #60a5fa;
-}
-
-[data-theme="dark"] .tree-load-more:hover,
-[data-theme="dark"] .tree-load-all:hover {
-    background: #1e3a5f;
-    border-color: #60a5fa;
-}
-
-/* "收起已加载"按钮样式 */
-.tree-load-less {
+:is(.canvas-tag-bucket-load-more-btn, .canvas-tag-bucket-collapse-btn) {
     display: flex;
+    flex: 1 1 0;
     align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    margin: 4px 0 4px 20px;
-    font-size: 12px;
-    color: var(--text-secondary, #6b7280);
-    background: var(--bg-secondary, #f9fafb);
-    border: 1px dashed var(--border-color, #e5e7eb);
-    border-radius: 6px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-    user-select: none;
-}
-
-.tree-load-less:hover {
-    background: var(--bg-tertiary, #f3f4f6);
-    border-color: var(--text-secondary, #6b7280);
-    color: var(--text-primary, #111111);
-    transform: translateX(2px);
-}
-
-.tree-load-less i {
-    font-size: 10px;
-    opacity: 0.7;
-}
-
-[data-theme="dark"] .tree-load-less {
-    background: #1f2937;
-    border-color: #374151;
-    color: #8e8e93;
-}
-
-[data-theme="dark"] .tree-load-less:hover {
-    background: #2d3748;
-    border-color: #8e8e93;
-    color: #c9d1d9;
-}
-
-/* "加载更多"按钮样式（根列表，避免与 folder-load-more 点击逻辑冲突） */
-.tree-load-more-root {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    margin: 6px 0;
-    font-size: 12px;
-    color: var(--accent-primary, #2563eb);
-    background: var(--bg-secondary, #f9fafb);
-    border: 1px dashed var(--border-color, #e5e7eb);
-    border-radius: 6px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-    user-select: none;
-}
-
-.tree-load-more-root:hover {
-    background: var(--accent-primary-light, #eff6ff);
-    border-color: var(--accent-primary, #2563eb);
-    transform: translateX(2px);
-}
-
-.tree-load-more-root i {
-    font-size: 10px;
-    opacity: 0.7;
-}
-
-[data-theme="dark"] .tree-load-more-root {
-    background: #1f2937;
-    border-color: #374151;
-    color: #60a5fa;
-}
-
-[data-theme="dark"] .tree-load-more-root:hover {
-    background: #1e3a5f;
-    border-color: #60a5fa;
+    justify-content: center;
+    gap: 4px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
 }
 
 /* 折叠的文件夹子容器 - 不显示 */
@@ -5454,7 +5407,8 @@ html.side-panel-mode .perf-tri-state button {
 .canvas-info-lightbox-overlay .canvas-info-height-resized .canvas-info-lightbox-card.canvas-info-external-controls .permanent-section-body,
 .canvas-info-lightbox-overlay .canvas-info-height-resized .canvas-info-lightbox-card.canvas-info-external-controls .temp-node-body { overflow-y: auto !important; }
 .canvas-info-lightbox-card.canvas-info-external-controls .canvas-info-metrics-header { padding-top: 0; }
-.canvas-info-lightbox-card .canvas-info-control-row { position: relative; flex: 0 0 34px; min-height: 34px; }
+.canvas-info-lightbox-card .canvas-info-control-row { position: relative; display: flex; align-items: flex-start; flex: 0 0 34px; min-height: 34px; }
+.canvas-info-control-row > :is(.canvas-info-settings, .canvas-info-fields, .canvas-info-export) { position: relative; left: auto; right: auto; }
 .canvas-info-lightbox-card .canvas-info-top-scroll {
     position: relative;
     flex: 0 0 auto;
@@ -5625,7 +5579,7 @@ html.side-panel-mode .perf-tri-state button {
 }
 
 .canvas-info-metrics-tree-label { flex: 1; }
-.canvas-info-settings, .canvas-info-fields { position: absolute; top: 0; white-space: nowrap; }
+.canvas-info-settings, .canvas-info-fields, .canvas-info-export { position: absolute; top: 0; white-space: nowrap; }
 .canvas-info-settings { left: 0; right: auto; }
 .canvas-info-settings > summary { cursor: pointer; padding: 4px 8px; white-space: nowrap; }
 .canvas-info-settings-panel {
@@ -5692,6 +5646,8 @@ html.side-panel-mode .perf-tri-state button {
 .canvas-info-metrics .canvas-info-metric-visits.is-count-match .canvas-info-metric-value { color: var(--canvas-info-visit-color); }
 .canvas-info-fields { left: 70px; right: auto; }
 .canvas-info-fields > summary { cursor: pointer; padding: 4px 8px; white-space: nowrap; }
+.canvas-info-export { left: 140px; right: auto; }
+.canvas-info-export > summary { cursor: pointer; padding: 4px 8px; white-space: nowrap; }
 .canvas-info-fields-panel {
     position: absolute;
     left: 0;
@@ -5707,6 +5663,31 @@ html.side-panel-mode .perf-tri-state button {
     box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
 }
 .canvas-info-fields-panel label { display: flex; align-items: center; gap: 6px; padding: 4px; white-space: nowrap; }
+.canvas-info-export-panel button { display: block; width: 100%; padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.canvas-info-export-panel button:hover { background: var(--bg-secondary, rgba(128, 128, 128, .12)); }
+.canvas-info-export-panel button:focus-visible { outline: 2px solid var(--accent-primary, #2563eb); outline-offset: 2px; }
+.canvas-info-export-row { display: flex; align-items: flex-start; gap: 4px; }
+.canvas-info-export-row > button { flex: 1; }
+.canvas-info-export-panel .canvas-info-export-row > .canvas-export-help-btn {
+    display: inline-flex;
+    flex: 0 0 22px;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-tertiary, #64748b);
+    opacity: .7;
+    font-size: 13px;
+}
+.canvas-info-export-panel .canvas-info-export-row > .canvas-export-help-btn:hover {
+    opacity: 1;
+    color: var(--accent-primary, #2563eb);
+    background: color-mix(in srgb, var(--accent-primary, #2563eb) 10%, transparent);
+}
 
 .canvas-mermaid-lightbox-content svg.pele-lightbox-cloned-svg {
     display: block;

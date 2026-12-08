@@ -4648,10 +4648,10 @@ function scheduleSearchTitleTooltip(targetEl, fullTitle, delayMs = 700, options 
 
 // ==================== 搜索模式：多格式导出与特殊临时栏目拓展系统 ====================
 const CANVAS_SEARCH_EXPORT_JSON_MODE_KEY = 'bookmark_canvas_search_export_json_mode_v2';
-const CANVAS_SEARCH_EXPORT_JSON_FIELDS_KEY = 'bookmark_canvas_search_export_json_fields';
+const CANVAS_SEARCH_EXPORT_JSON_FIELDS_KEY = 'bookmark_canvas_search_export_json_fields_v2';
 const CANVAS_SEARCH_EXPORT_TABLE_EXCLUDED_COLS_PREFIX = 'bookmark_canvas_search_table_md_excluded_';
 const CANVAS_SEARCH_EXPORT_CSV_EXCLUDED_COLS_PREFIX = 'bookmark_canvas_search_table_csv_excluded_';
-const CANVAS_SEARCH_EXPORT_GRID_MD_FIELDS_KEY = 'bookmark_canvas_search_export_grid_md_fields';
+const CANVAS_SEARCH_EXPORT_GRID_MD_FIELDS_KEY = 'bookmark_canvas_search_export_grid_md_fields_v2';
 const CANVAS_SEARCH_EXPORT_MD_HTML_COLOR_KEY = 'bookmark_canvas_search_export_md_html_color';
 
 const CANVAS_SEARCH_MD_COLOR_STYLES = {
@@ -4770,7 +4770,7 @@ function getSearchExportJsonFieldsSet() {
             }
         }
     } catch (_) { }
-    return new Set([...allowed].filter(key => !['wakeCount', 'activeTime'].includes(key)));
+    return new Set(allowed);
 }
 
 function saveSearchExportJsonFieldsSet(set) {
@@ -4790,7 +4790,7 @@ function getSearchExportGridMdFieldsSet() {
             }
         }
     } catch (_) { }
-    return new Set(['locations', 'path', 'dateAdded', 'url']);
+    return new Set(allowed);
 }
 
 function saveSearchExportGridMdFieldsSet(set) {
@@ -6141,6 +6141,23 @@ function buildSearchMarkdownHeaderLines(options, isZh, exportedCount, extraTypeL
     return headerLines;
 }
 
+function buildSearchMarkdownGuideLines(fields, rows, isZh) {
+    const lines = [isZh
+        ? '来源：Bookmark Canvas（书签画布） · https://github.com/Browser-bookmark-hub/Bookmark-Canvas'
+        : 'Source: Bookmark Canvas · https://github.com/Browser-bookmark-hub/Bookmark-Canvas'];
+    const has = key => fields.has(key);
+    if (has('visitCount')) lines.push(isZh ? '访问次数：所选范围内的访问统计。' : 'Visits: visit statistics for the selected period.');
+    if (has('wakeCount')) lines.push(isZh ? '唤醒次数：首次活跃后再次回到前台活跃状态的次数。' : 'Wakes: returns to foreground active state after the first activation.');
+    if (has('activeTime')) lines.push(isZh ? '综合时长：加权估算时长，并非纯阅读时长。' : 'Composite time: weighted estimated time, not reading time.');
+    if (['visitCount', 'wakeCount', 'activeTime', 'lastVisitTime'].some(has)) {
+        lines.push(isZh ? '统计为本地快照，不会自动更新。' : 'Statistics are local snapshots and do not update automatically.');
+    }
+    if (rows.some(row => row && ((row.rawItem || row).type === 'domain-group' || row.type === 'domain-group' || isSearchResultFolderCandidate(row)))) {
+        lines.push(isZh ? '文件夹和域名只包含当前结果项，不包含内部子书签。' : 'Folder and domain entries do not include nested bookmarks.');
+    }
+    return [...lines, ''];
+}
+
 function extractSearchItemMetadataSnapshot(entry, fallbackEntry = null, options = {}) {
     const src = fallbackEntry || entry;
     const raw = (src && src.rawItem) ? src.rawItem : src;
@@ -6388,7 +6405,8 @@ function buildSearchTableMarkdown(visualRows, isZh, options = {}) {
         const metaSnapshot = needsMeta ? extractSearchItemMetadataSnapshot(row, null, { exportSnapshot, fieldsSet: metaFieldsSet }) : null;
         return `| ${cols.map(c => escapeMarkdownTableCellText(formatTableRowCellPlainText(row, c.field, isZh, { htmlColor: useHtmlColor, metaSnapshot, exportSnapshot }))).join(' | ')} |`;
     });
-    return [...headerLines, headerLine, sepLine, ...bodyLines].join('\n');
+    const guideLines = buildSearchMarkdownGuideLines(new Set(cols.map(col => col.field)), rows, isZh);
+    return [...headerLines, ...guideLines, headerLine, sepLine, ...bodyLines].join('\n');
 }
 
 function escapeCsvCellText(val) {
@@ -6498,7 +6516,12 @@ function buildSearchTableCsv(visualRows, isZh, options = {}) {
 
     const needsMeta = cols.some(c => c.field === 'dateAdded' || c.field === 'lastVisitTime');
     const metaFieldsSet = needsMeta ? new Set(cols.filter(c => c.field === 'dateAdded' || c.field === 'lastVisitTime').map(c => c.field)) : null;
-    const headerCells = cols.map(c => c.title);
+    const metricTitles = {
+        visitCount: exportSnapshot.visitCountRange && exportSnapshot.visitCountLabel,
+        wakeCount: exportSnapshot.wakeCountRange && exportSnapshot.wakeCountLabel,
+        activeTime: exportSnapshot.activeTimeRange && exportSnapshot.activeTimeLabel
+    };
+    const headerCells = cols.map(c => metricTitles[c.field] || c.title);
     if (scopeLabel) headerCells.push(isZh ? '搜索范围' : 'Search Scope');
     const headerLine = headerCells.map(escapeCsvCellText).join(',');
     const bodyLines = rows.map((row) => {
@@ -6533,6 +6556,7 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
     const isMixedTypes = presentKinds.size > 1;
     const singleTypeLabel = (!isMixedTypes && presentKinds.size === 1) ? kindDisplayLabel(Array.from(presentKinds)[0]) : '';
     lines.push(...buildSearchMarkdownHeaderLines({ ...options, exportSnapshot }, isZh, list.length, singleTypeLabel));
+    lines.push(...buildSearchMarkdownGuideLines(fieldsSet, list, isZh));
 
     const appendDetailLines = (entry, precomputedSnap = null) => {
         const snap = precomputedSnap || extractSearchItemMetadataSnapshot(entry, null, { includePin: true, exportSnapshot, fieldsSet });
@@ -6645,7 +6669,18 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
 }
 
 function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta, jsonFieldsSet, exportSnapshot = getSearchExportSnapshot()) {
-    if (!payload || !includeSearchMeta || !metaEntry || !jsonFieldsSet || !jsonFieldsSet.size) return;
+    if (!payload || !includeSearchMeta) return;
+    // Nested payloads can contain older export snapshots. They must not bypass
+    // this export's field selection or be mistaken for the current ranges.
+    const withoutOldMeta = item => {
+        if (!item || typeof item !== 'object') return item;
+        const { searchMeta, ...copy } = item;
+        if (Array.isArray(copy.children)) copy.children = copy.children.map(withoutOldMeta);
+        return copy;
+    };
+    delete payload.searchMeta;
+    if (Array.isArray(payload.children)) payload.children = payload.children.map(withoutOldMeta);
+    if (!metaEntry || !jsonFieldsSet || !jsonFieldsSet.size) return;
     const snap = extractSearchItemMetadataSnapshot(metaEntry, null, { exportSnapshot, fieldsSet: jsonFieldsSet });
     if (jsonFieldsSet.has('dateAdded') && snap.dateAdded > 0) {
         payload.dateAdded = snap.dateAdded;
@@ -6670,15 +6705,12 @@ function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta
     }
     if (jsonFieldsSet.has('wakeCount')) {
         searchMeta.wakeCount = snap.wakeCount;
-        if (exportSnapshot.wakeCountRange) searchMeta.wakeCountRange = { ...exportSnapshot.wakeCountRange };
     }
     if (jsonFieldsSet.has('activeTime')) {
         searchMeta.activeTimeMs = snap.activeTimeMs; searchMeta.activeTimeText = snap.activeTimeText;
-        if (exportSnapshot.activeTimeRange) searchMeta.activeTimeRange = { ...exportSnapshot.activeTimeRange };
     }
     if (jsonFieldsSet.has('visitCount') && (snap.visitCount > 0 || exportSnapshot.visitCountRange)) {
         searchMeta.visitCount = snap.visitCount;
-        if (exportSnapshot.visitCountRange) searchMeta.visitCountRange = { ...exportSnapshot.visitCountRange };
     }
     if (Object.keys(searchMeta).length > 0) {
         payload.searchMeta = searchMeta;
@@ -6782,7 +6814,9 @@ async function buildSearchExportJsonProtocol(context) {
             if (folderPayloads && folderPayloads.length) {
                 folderPayloads.forEach((fp) => {
                     if (window.CanvasSearchFilters) fp = window.CanvasSearchFilters.prunePayload(fp, item, filterSnapshot);
-                    if (fp) delete fp.__canvasPayloadSource;
+                    if (!fp) return;
+                    fp = { ...fp };
+                    delete fp.__canvasPayloadSource;
                     attachSearchMetaToJsonPayloadItem(fp, resolveMetaSource(item), includeSearchMeta, jsonFieldsSet, exportSnapshot);
                     payloadItems.push(fp);
                 });
@@ -6822,6 +6856,28 @@ async function buildSearchExportJsonProtocol(context) {
         }
     }
 
+    const guide = [];
+    if (includeSearchMeta) {
+        guide.push(window.CanvasExportInfo.source(isZh));
+        guide.push(isZh
+            ? '这是搜索结果快照。items 是导出的书签树；title、type、url、tags、note、noteColor、children 表示节点的名称、类型、网址、标签、备注、备注颜色和子项。顶层 searchMeta（如有）记录搜索词和搜索范围。'
+            : 'This is a search results snapshot. items is the exported bookmark tree; title, type, url, tags, note, noteColor and children describe each item. Top-level searchMeta, when present, records the query and search scope.');
+        guide.push(isZh ? 'capturedAt 是 UTC 导出时间；exportInfo 是本说明。' : 'capturedAt is the UTC export time; exportInfo is this guide.');
+        if (jsonFieldsSet.size) {
+            guide.push(isZh ? '节点的 searchMeta（如有）包含所选搜索详情。字段可能因数据不可用而缺省，缺省不代表数值为零。' : 'An item’s searchMeta, when present, contains selected search details. Fields may be omitted when data is unavailable; omission does not mean zero.');
+        } else {
+            guide.push(isZh ? '本次未选择附带的搜索详情字段。' : 'No additional search detail fields were selected.');
+        }
+        if (jsonFieldsSet.has('locations')) guide.push(isZh ? 'locations 是位置名称；locationDetails 包含来源、栏目或副本 ID、显示文字及 directoryPinned 置顶状态。' : 'locations contains location names; locationDetails contains the source, section or copy ID, display text and directoryPinned status.');
+        if (jsonFieldsSet.has('path')) guide.push(isZh ? 'path 是路径摘要。' : 'path is a path summary.');
+        if (jsonFieldsSet.has('dateAdded')) guide.push(isZh ? '节点的 dateAdded 是创建时间的 Unix 毫秒时间戳；searchMeta.dateAdded 是便于阅读的创建时间文字。' : 'An item’s dateAdded is its creation time as a Unix timestamp in milliseconds; searchMeta.dateAdded is readable creation-time text.');
+        if (jsonFieldsSet.has('lastVisitTime')) guide.push(isZh ? 'lastVisitTime 是最近访问的 Unix 毫秒时间戳，lastVisitTimeText 是显示文字。' : 'lastVisitTime is the latest visit as a Unix timestamp in milliseconds; lastVisitTimeText is its display text.');
+        guide.push(...window.CanvasExportInfo.metricGuide(isZh, jsonFieldsSet));
+        if (['visitCount', 'wakeCount', 'activeTime', 'lastVisitTime'].some(key => jsonFieldsSet.has(key))) {
+            guide.push(isZh ? '统计是导出时的本地快照，不会自动更新；导入不会恢复原统计账本。' : 'Statistics are local snapshots that do not update automatically; importing does not restore the original statistics ledger.');
+        }
+    }
+
     const virtualSection = {
         id: `search-export-${Date.now()}`,
         label: isZh ? '搜索' : 'Search',
@@ -6832,7 +6888,7 @@ async function buildSearchExportJsonProtocol(context) {
         items: payloadItems
     };
 
-    const protocol = window.CanvasProtocolBridge && typeof window.CanvasProtocolBridge.buildTempSectionJsonProtocol === 'function'
+    let protocol = window.CanvasProtocolBridge && typeof window.CanvasProtocolBridge.buildTempSectionJsonProtocol === 'function'
         ? window.CanvasProtocolBridge.buildTempSectionJsonProtocol(virtualSection) : {
         format: 'bookmark-canvas-section',
         schemaVersion: 2,
@@ -6842,11 +6898,16 @@ async function buildSearchExportJsonProtocol(context) {
         title: virtualSection.title,
         tempKind: 'special',
         source: 'search-result',
-        descriptionMd: '',
+        descriptionMd: virtualSection.descriptionMd,
         items: payloadItems
     };
-    if (includeSearchMeta && exportSnapshot.scope) {
-        protocol.searchMeta = { query: context.query || '', scope: exportSnapshot.scope };
+    if (includeSearchMeta) {
+        const ranges = {};
+        for (const [field, range] of [['visitCount', 'visitCountRange'], ['wakeCount', 'wakeCountRange'], ['activeTime', 'activeTimeRange']]) {
+            if (jsonFieldsSet.has(field)) ranges[range] = exportSnapshot[range] || null;
+        }
+        protocol = window.CanvasExportInfo.addToProtocol(protocol, { guide: guide.join('\n'), capturedAt: new Date().toISOString(), ranges });
+        if (exportSnapshot.scope) protocol.searchMeta = { query: context.query || '', scope: exportSnapshot.scope };
     }
     return protocol;
 }
@@ -7686,7 +7747,7 @@ function renderSearchExportConfigPopoverBody() {
                         return `<button type="button" data-json-field="${escapeHtml(f.key)}" class="canvas-export-field-pill${on ? ' is-selected' : ''}">${on ? '✓ ' : ''}${escapeHtml(isZh ? f.zh : f.en)}</button>`;
                     }).join('')}
                 </div>
-                <div class="canvas-export-config-hint">${escapeHtml(isZh ? '以上字段作为 searchMeta 扩展字段附带；位置包含各来源的目录置顶状态，局部搜索另附范围信息。导入时不会自动置顶新栏目。' : 'Location details include directory pin states; scoped searches also include their scope. Importing does not pin new sections automatically.')}</div>
+                <div class="canvas-export-config-hint">${escapeHtml(isZh ? '勾选需要导出的搜索详情。额外字段和说明供分析使用；作为书签 JSON 导入时，会恢复书签树、标签和备注，但不会保留这些额外字段，也不会恢复本机统计账本。' : 'Select the search details to export. Extra fields and explanations are for analysis. Bookmark JSON import restores the bookmark tree, tags and notes, but does not retain these extra fields or restore the local statistics ledger.')}</div>
             ` : `
                 <div class="canvas-export-config-hint">${escapeHtml(isZh ? '仅输出标准画布字段（标题、网址、标签、笔记、目录树），与特殊临时栏目导出的精简 JSON 一致。' : 'Outputs standard Canvas fields only (title, url, tags, note, children).')}</div>
             `}
@@ -7723,7 +7784,7 @@ function renderSearchExportConfigPopoverBody() {
             ? '注：导出「文件夹」或「域名」时，仅导出当前列表中的文件夹 / 域名条目本身，不包含其内部展开的子书签与子元素（如需导出完整子项结构，请使用 JSON 或生成栏目）。'
             : 'Note: Exporting folders or domains includes only the folder/domain entries themselves, not their nested child bookmarks (use JSON or Create Section for full child trees).';
         bodyHtml = `
-            <div class="canvas-export-config-hint">${escapeHtml(isZh ? '严格按当前表头列序所见即所得导出，可按需勾选包含列：' : 'Follows current visual column order & sort; toggle columns below:')}</div>
+            <div class="canvas-export-config-hint">${escapeHtml(isZh ? '按当前表格列序和排序导出；Markdown 的列选择与 JSON、CSV 独立保存：' : 'Uses the current table column order and sort; Markdown column selection is saved separately from JSON and CSV:')}</div>
             <div class="canvas-export-pills-wrap">
                 ${cols.map(c => {
                     const on = !excluded.has(c.field);
@@ -7748,7 +7809,7 @@ function renderSearchExportConfigPopoverBody() {
             ? '注：导出「文件夹」或「域名」时，仅导出当前列表中的文件夹 / 域名条目本身，不包含其内部展开的子书签与子元素（如需导出完整子项结构，请使用 JSON 或生成栏目）。'
             : 'Note: Exporting folders or domains includes only the folder/domain entries themselves, not their nested child bookmarks (use JSON or Create Section for full child trees).';
         bodyHtml = `
-            <div class="canvas-export-config-hint">${escapeHtml(isZh ? '默认包含搜索摘要、标题、标签与备注（保留颜色文字），可按需勾选附带项：' : 'Includes search summary, title, tags & note (with color names); toggle extras below:')}</div>
+            <div class="canvas-export-config-hint">${escapeHtml(isZh ? '包含搜索摘要、标题、标签与备注（保留颜色文字），可勾选附带项；Markdown 与 JSON 的选择独立保存：' : 'Includes search summary, title, tags & note (with color names); select extras below. Markdown and JSON selections are saved separately:')}</div>
             <div class="canvas-export-pills-wrap">
                 ${CANVAS_SEARCH_GRID_MD_FIELD_DEFS.map(f => {
                     const on = fieldsSet.has(f.key);
@@ -20518,14 +20579,14 @@ function renderCanvasTagBrowseRootPanel(model, options = {}) {
             const willLoad = Math.min(5, remaining);
 
             const loadMoreBtnHtml = hasMore
-                ? `<button type="button" class="canvas-tag-bucket-load-more-btn" data-bucket="${escapeHtml(key)}" style="border:1px solid var(--border-color); background:var(--bg-secondary); color:var(--text-secondary); padding:4px 10px; border-radius:6px; font-size:11px; font-weight:600; cursor:pointer; display:flex; align-items:center; gap:4px; flex:1; justify-content:center;">
+                ? `<button type="button" class="canvas-tag-bucket-load-more-btn" data-bucket="${escapeHtml(key)}">
                     <i class="fas fa-chevron-down" style="font-size:9px;"></i>
                     <span>${isZh ? `展开 ${willLoad} 项` : `Load ${willLoad} more`}</span>
                    </button>`
                 : '';
 
             const collapseBtnHtml = canCollapse
-                ? `<button type="button" class="canvas-tag-bucket-collapse-btn" data-bucket="${escapeHtml(key)}" style="border:1px solid var(--border-color); background:var(--bg-secondary); color:var(--text-secondary); padding:4px 10px; border-radius:6px; font-size:11px; font-weight:600; cursor:pointer; display:flex; align-items:center; gap:4px; flex:1; justify-content:center;">
+                ? `<button type="button" class="canvas-tag-bucket-collapse-btn" data-bucket="${escapeHtml(key)}">
                     <i class="fas fa-chevron-up" style="font-size:9px;"></i>
                     <span>${isZh ? '收起已加载' : 'Collapse'}</span>
                    </button>`

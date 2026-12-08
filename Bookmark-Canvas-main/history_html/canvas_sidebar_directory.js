@@ -5903,9 +5903,11 @@
         $schema: 'https://jsoncanvas.org/spec/1.0/',
         workspaceType: 'pinned',
         title: isEn ? 'Pinned Workspace' : '置顶工作区',
-        description: isEn
+        description: (isEn
+          ? 'Source: Bookmark Canvas · https://github.com/Browser-bookmark-hub/Bookmark-Canvas'
+          : '来源：Bookmark Canvas（书签画布） · https://github.com/Browser-bookmark-hub/Bookmark-Canvas') + '\n' + (isEn
           ? 'Bookmark Canvas pinned workspace slice, compliant with JSON Canvas 1.0 (https://jsoncanvas.org). Contains user-pinned core assets, all locatable in files with .canvas extension in the project.'
-          : '书签画布置顶切片，遵循 JSON Canvas 1.0 规范 (https://jsoncanvas.org)。包含用户显式置顶的核心资产，均可在项目中后缀为 .canvas 的文件中直接找到。',
+          : '书签画布置顶切片，遵循 JSON Canvas 1.0 规范 (https://jsoncanvas.org)。包含用户显式置顶的核心资产，均可在项目中后缀为 .canvas 的文件中直接找到。'),
         meta: {
           generatedAt: new Date().toISOString(),
           stats: {
@@ -5953,9 +5955,11 @@
         workspaceType: isTemp ? 'temp-anchor' : 'anchor',
         slotIndex: slotIndex + 1,
         title: slotTitle,
-        description: isEn
+        description: (isEn
+          ? 'Source: Bookmark Canvas · https://github.com/Browser-bookmark-hub/Bookmark-Canvas'
+          : '来源：Bookmark Canvas（书签画布） · https://github.com/Browser-bookmark-hub/Bookmark-Canvas') + '\n' + (isEn
           ? 'Bookmark Canvas anchor camera. "camera" defines focal center and zoom; "visibleRange" defines the 2D world bounding box (top-left minX, minY with width, height) to directly filter visible elements from files with .canvas extension in the project.'
-          : '书签画布锚点镜头。camera 为视线中心与缩放倍率；visibleRange 为该镜头在画布上的实际可视地块矩形（左上角 minX, minY 与宽高 width, height），可直接与项目中后缀为 .canvas 的文件中的元素坐标比对以筛选在屏元素。',
+          : '书签画布锚点镜头。camera 为视线中心与缩放倍率；visibleRange 为该镜头在画布上的实际可视地块矩形（左上角 minX, minY 与宽高 width, height），可直接与项目中后缀为 .canvas 的文件中的元素坐标比对以筛选在屏元素。'),
         camera: {
           x: Math.round(visibleRange.focalX),
           y: Math.round(visibleRange.focalY),

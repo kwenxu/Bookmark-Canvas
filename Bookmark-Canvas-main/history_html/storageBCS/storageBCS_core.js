@@ -3259,6 +3259,7 @@ function __buildBookmarkItemsFromProtocolTree(treeInput, options = {}) {
             || (kind === 'bookmark' ? 'Untitled Bookmark' : 'Folder');
         const normalizedId = String(nodeInput.id || '').trim();
         const normalizedSyncId = String(nodeInput.syncId || '').trim();
+        const dateAdded = __parseCanvasProtocolDateValue(nodeInput.dateAdded);
         const nodeIdForMetadataLookup = normalizedId || normalizedSyncId;
         const inlineTags = __normalizeTagArrayInput(Array.isArray(nodeInput.tags) ? nodeInput.tags : []);
         const mappedTags = (!inlineTags.length && tagMapByNodeId && nodeIdForMetadataLookup)
@@ -3274,6 +3275,7 @@ function __buildBookmarkItemsFromProtocolTree(treeInput, options = {}) {
         if (kind === 'bookmark') {
             const out = {
                 ...(normalizedId ? { id: normalizedId } : {}),
+                ...(dateAdded ? { dateAdded } : {}),
                 type: 'bookmark',
                 title,
                 url: rawUrl
@@ -3288,6 +3290,7 @@ function __buildBookmarkItemsFromProtocolTree(treeInput, options = {}) {
 
         const out = {
             ...(normalizedId ? { id: normalizedId } : {}),
+            ...(dateAdded ? { dateAdded } : {}),
             type: 'folder',
             title,
             children: (Array.isArray(nodeInput.children) ? nodeInput.children : []).map(convertNode).filter(Boolean)

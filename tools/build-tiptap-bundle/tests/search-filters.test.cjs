@@ -942,7 +942,7 @@ test('count window custom dates apply independently and removed visit status can
   } finally { h.close(); }
 });
 
-test('JSON exports keep zero interval counts and the captured period instead of new live statistics', () => {
+test('JSON item metadata keeps zero interval counts from the captured snapshot', () => {
   const h = harness();
   try {
     h.load(['extractSearchItemMetadataSnapshot', 'attachSearchMetaToJsonPayloadItem']);
@@ -959,8 +959,7 @@ test('JSON exports keep zero interval counts and the captured period instead of 
     const payload = {};
     h.context.attachSearchMetaToJsonPayloadItem(payload, entry, true, new Set(['visitCount']), snapshot);
     assert.equal(payload.searchMeta.visitCount, 0);
-    assert.equal(payload.searchMeta.visitCountRange.start, 10);
-    assert.equal(payload.searchMeta.visitCountRange.end, 20);
+    assert.equal(payload.searchMeta.visitCountRange, undefined, 'shared periods are not duplicated on each item');
   } finally { h.close(); }
 });
 

@@ -90,6 +90,7 @@ test('worker event accounting, unified bookmark references, cleanup, recovery an
  clock+=10000;
  await f.message('clear',{operationId:'keep-blocked',unbookmarked:true});
  assert.equal((await f.message('read')).records.length,1,'legacy blocked URL remains tracked');
+ assert.equal((await f.message('overview')).lastClearedRange,'unbookmarked');
  assert.equal((await f.message('overview')).activeSessions.length,1,'legacy exclusions are ignored');
  f.local.bcs_time_tracking_settings={enabled:true,trackTempSections:false};
  f.local['bcs:canvas']={nodes:[{id:'temp',type:'file',file:'临时栏目/temp.json'}]};
@@ -121,8 +122,15 @@ test('worker event accounting, unified bookmark references, cleanup, recovery an
  assert.equal((await f.message('overview')).activeSessions.length,1,'legacy trackTempSections=false does not exclude temporary bookmarks');
  await f.message('clear',{operationId:'all',range:{clearAll:true}});
  assert.equal((await f.message('read')).records.length,0);
+ assert.equal((await f.message('overview')).lastClearedRange,'all');
  await f.message('clear',{operationId:'all',range:{clearAll:true}});
  assert.equal((await f.message('read')).records.length,0);
+ const day=Math.floor(Date.UTC(new Date(clock).getFullYear(),new Date(clock).getMonth(),new Date(clock).getDate())/86400000);
+ await f.message('clear',{operationId:'last-seven',range:{startDayNum:day-6,endDayNum:day+1},cleanupRange:'7'});
+ const cleared=await f.message('overview');
+ assert.equal(cleared.lastClearedRange,'7'); assert.equal(cleared.lastClearedAt,clock);
+ await assert.rejects(f.message('clear',{operationId:'bad-range',range:{startDayNum:day,endDayNum:day},cleanupRange:'1'}),/invalid-time-range/);
+ assert.equal((await f.message('overview')).lastClearedRange,'7','failed cleanup leaves successful operation information intact');
  assert.equal(f.counters.localWrites,0,'tracking never modifies bookmark structures or chrome.storage.local totals');
 
  // 1) 15s redirect attribution survives SW cold restart + reference rebuild, then ends on post-15s navigation

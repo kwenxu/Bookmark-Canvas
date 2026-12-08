@@ -761,6 +761,11 @@
         }
     }
 
+    // Overview reads must distinguish an empty ledger from a failed database read.
+    async function readBookmarkVisitStatsForOverview() {
+        return (await openSearchDb()).get(STORE_META, BOOKMARK_STATS_KEY);
+    }
+
     async function resetBookmarkVisitStats() {
         const db = await openSearchDb();
         const tx = db.transaction(STORE_META, 'readwrite');
@@ -774,7 +779,7 @@
         return at;
     }
     globalThis.SearchIndexDb = {
-        resetBookmarkVisitStats, getBookmarkVisitMeta,
+        resetBookmarkVisitStats, getBookmarkVisitMeta, readBookmarkVisitStatsForOverview,
         getAllTimeTrackingRecords: async () => (await openSearchDb()).getAll('time_tracking'),
         getSingleTimeTrackingRecord: async url => (await openSearchDb()).get('time_tracking', url),
         clearLegacyChromeStorageIndex,

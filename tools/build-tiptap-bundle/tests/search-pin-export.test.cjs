@@ -48,6 +48,7 @@ function createHarness() {
     getCanvasViewportCenterForTemp: () => ({ x: 0, y: 0 }),
     locateNewlyCreatedMdNode: async () => {},
   });
+  vm.runInContext(fs.readFileSync(path.join(historyRoot, 'canvas_export_info.js'), 'utf8'), context);
   vm.runInContext(directorySource, context);
   const names = [
     'formatPermanentCopyAlphaLabel', 'formatSearchLocationText',
@@ -57,7 +58,7 @@ function createHarness() {
     'extractSearchItemPathSummary', 'extractSearchItemMetadataSnapshot',
     'getActiveTableExportDataColumns', 'formatTableRowCellPlainText',
     'formatTableRowCellCsvText', 'escapeMarkdownTableCellText',
-    'escapeMarkdownLinkTitleText', 'escapeCsvCellText', 'buildSearchMarkdownHeaderLines',
+    'escapeMarkdownLinkTitleText', 'escapeCsvCellText', 'buildSearchMarkdownHeaderLines', 'buildSearchMarkdownGuideLines',
     'isSearchResultFolderCandidate', 'buildSearchTableMarkdown', 'buildSearchTableCsv',
     'buildSearchGridMarkdownList', 'attachSearchMetaToJsonPayloadItem',
     'buildSearchExportJsonProtocol', 'handleSearchExportAction',
@@ -216,6 +217,35 @@ test('scoped Markdown and CSV include scope while global output keeps its existi
   } finally { harness.close(); }
 });
 
+test('Markdown guides and CSV headings follow the fields selected for each view', () => {
+  const h = createHarness();
+  try {
+    const { context, row } = h;
+    const snapshot = { ...context.getSearchExportSnapshot(), wakeCountRange: { start: 1, end: 2 }, wakeCountLabel: '唤醒次数 · 近7天', activeTimeRange: { start: 3, end: 4 }, activeTimeLabel: '综合时长 · 近30天' };
+    context.formatCanvasTrackingTime = value => `${value}ms`;
+    context.canvasSearchTabulatorInstance.getColumns = () => ['title', 'wakeCount', 'activeTime'].map(field => ({ getField: () => field, getDefinition: () => ({ title: field }) }));
+    const mdExcluded = new Set(['activeTime']);
+    const csvExcluded = new Set(['activeTime']);
+    context.getSearchExportTableExcludedColsSet = (_scope, format) => format === 'csv' ? csvExcluded : mdExcluded;
+    const folder = { type: 'folder', title: 'Folder', children: [] };
+    const grid = context.buildSearchGridMarkdownList([folder], true, { fieldsSet: new Set(['wakeCount']), exportSnapshot: snapshot });
+    assert.match(grid, /来源：Bookmark Canvas/);
+    assert.match(grid, /唤醒次数：首次活跃/);
+    assert.doesNotMatch(grid, /综合时长：加权估算/);
+    assert.match(grid, /文件夹和域名只包含当前结果项/);
+    const noStats = context.buildSearchGridMarkdownList([row], true, { fieldsSet: new Set(), exportSnapshot: snapshot });
+    assert.doesNotMatch(noStats, /唤醒次数：首次活跃|综合时长：加权估算|统计为本地快照/);
+    const table = context.buildSearchTableMarkdown([row], true, { exportSnapshot: snapshot });
+    assert.match(table, /唤醒次数：首次活跃/);
+    assert.doesNotMatch(table, /综合时长：加权估算/);
+    assert.doesNotMatch(table, /文件夹和域名只包含当前结果项/);
+    const csv = context.buildSearchTableCsv([row], true, { exportSnapshot: snapshot });
+    assert.match(csv.split('\r\n')[0], /唤醒次数 · 近7天/);
+    assert.doesNotMatch(csv, /综合时长 · 近30天/);
+    assert.doesNotMatch(csv, /来源：Bookmark Canvas/);
+  } finally { h.close(); }
+});
+
 test('rich JSON adds structured locations and local scope, native JSON and field exclusions remain compatible', async () => {
   const harness = createHarness();
   try {
@@ -223,6 +253,35 @@ test('rich JSON adds structured locations and local scope, native JSON and field
     harness.pin(['temp-first']);
     context.searchUiState.areaSearchScope = { kind: 'folder-cluster', id: 'folder-pinned', source: 'directory', label: '置顶' };
     const rich = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.equal(rich.descriptionMd, '');
+    assert.ok(rich.capturedAt);
+    assert.equal(typeof rich.exportInfo, 'string');
+    assert.doesNotMatch(rich.exportInfo, /[\r\n]/);
+    assert.deepEqual(Object.keys(rich).slice(Object.keys(rich).indexOf('descriptionMd'), Object.keys(rich).indexOf('descriptionMd') + 3), ['descriptionMd', 'capturedAt', 'exportInfo']);
+    assert.equal(rich.ranges, undefined);
+    assert.match(rich.exportInfo, /来源：Bookmark Canvas（书签画布） · https:\/\/github\.com\/Browser-bookmark-hub\/Bookmark-Canvas/);
+    assert.match(rich.exportInfo, /items 是导出的书签树/);
+    assert.match(rich.exportInfo, /searchMeta.*包含所选搜索详情/);
+    assert.match(rich.exportInfo, /locationDetails/);
+    assert.doesNotMatch(rich.exportInfo, /wakeCount|visitCount|activeTimeMs|dateAdded|path/);
+    context.jsonFields = new Set(['locations', 'path', 'dateAdded', 'lastVisitTime', 'visitCount', 'wakeCount', 'activeTime']);
+    const allFields = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.deepEqual(Object.keys(allFields).slice(Object.keys(allFields).indexOf('descriptionMd'), Object.keys(allFields).indexOf('descriptionMd') + 4), ['descriptionMd', 'capturedAt', 'ranges', 'exportInfo']);
+    for (const field of ['locationDetails', 'directoryPinned', 'path', 'dateAdded', 'lastVisitTime', 'visitCount', 'wakeCount', 'activeTimeMs', 'visitCountRange', 'wakeCountRange', 'activeTimeRange']) {
+      assert.ok(allFields.exportInfo.includes(field), `Chinese guide explains ${field}`);
+    }
+    assert.match(allFields.exportInfo, /start 包含、end 不包含/);
+    assert.deepEqual(Object.keys(allFields.ranges).sort(), ['activeTimeRange', 'visitCountRange', 'wakeCountRange']);
+    assert.ok(Object.values(allFields.ranges).every(value => value === null));
+    for (const line of harness.window.CanvasExportInfo.metricGuide(true, new Set(['visitCount', 'wakeCount', 'activeTime']))) assert.ok(allFields.exportInfo.includes(line));
+    assert.match(allFields.exportInfo, /缺省不代表数值为零/);
+    assert.match(allFields.exportInfo, /导入不会恢复原统计账本/);
+    const richEnglish = await context.buildSearchExportJsonProtocol({ ...harness.protocolContext(), isZh: false });
+    assert.doesNotMatch(richEnglish.exportInfo, /[\r\n]/);
+    assert.match(richEnglish.exportInfo, /Source: Bookmark Canvas · https:\/\/github\.com\/Browser-bookmark-hub\/Bookmark-Canvas/);
+    assert.match(richEnglish.exportInfo, /items is the exported bookmark tree/);
+    assert.match(richEnglish.exportInfo, /start is inclusive and end is exclusive/);
+    assert.match(richEnglish.exportInfo, /locationDetails/);
     assert.deepEqual(Array.from(rich.items[0].searchMeta.locations), ['1 栏目一', '2 栏目二']);
     assert.deepEqual(Array.from(rich.items[0].searchMeta.locationDetails, location => location.directoryPinned), [true, false]);
     assert.equal(rich.items[0].searchMeta.locationDetails[0].sectionId, 'first');
@@ -230,11 +289,20 @@ test('rich JSON adds structured locations and local scope, native JSON and field
     assert.equal(rich.searchMeta.query, '示例');
     assert.equal(rich.items[0].pinned, undefined);
     context.jsonFields.clear();
-    const excluded = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    const child = { title: 'Child', type: 'bookmark', url: 'https://child.example', searchMeta: { wakeCount: 7, ranges: { old: true } }, note: 'personal' };
+    const folder = { type: 'folder', title: 'Folder', children: [child] };
+    const excluded = await context.buildSearchExportJsonProtocol(harness.protocolContext(folder));
+    assert.equal(excluded.items[0].children[0].searchMeta, undefined);
+    assert.equal(excluded.items[0].children[0].note, 'personal');
+    assert.equal(child.searchMeta.wakeCount, 7, 'export does not modify source metadata');
+    assert.match(excluded.exportInfo, /未选择附带的搜索详情字段/);
+    assert.doesNotMatch(excluded.exportInfo, /locationDetails|wakeCount|visitCount|activeTimeMs|dateAdded/);
     assert.equal(excluded.items[0].searchMeta, undefined);
     assert.equal(excluded.searchMeta.scope.id, 'folder-pinned');
     context.jsonMode = 'native';
     const native = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.equal(native.descriptionMd, '');
+    assert.equal(native.exportInfo, undefined);
     assert.equal(native.searchMeta, undefined);
     assert.equal(native.items[0].searchMeta, undefined);
     assert.deepEqual(JSON.parse(harness.window.localStorage.getItem(pinKey)), ['temp-first']);
@@ -257,6 +325,8 @@ test('protocol bridge preserves rich item metadata and scope survives the bridge
     harness.pin(['temp-second']);
     context.searchUiState.areaSearchScope = { kind: 'temp', id: 'second', source: 'directory', label: '栏目二' };
     const result = await context.buildSearchExportJsonProtocol(harness.protocolContext());
+    assert.equal(result.descriptionMd, '');
+    assert.match(result.exportInfo, /来源：Bookmark Canvas（书签画布）/);
     assert.equal(result.format, 'bookmark-canvas-section');
     assert.equal(result.items[0].searchMeta.locationDetails[1].directoryPinned, true);
     assert.equal(result.searchMeta.scope.id, 'second');
@@ -268,6 +338,21 @@ test('protocol bridge preserves rich item metadata and scope survives the bridge
     assert.equal(restored.items[0].searchMeta.locationDetails[1].directoryPinned, true);
     assert.equal(restored.pinned, false);
     assert.deepEqual(JSON.parse(harness.window.localStorage.getItem(pinKey)), ['temp-second']);
+
+    const infoSnapshot = harness.window.CanvasProtocolBridge.buildTempSectionJsonProtocol({
+      title: 'Information snapshot', tempKind: 'regular', source: 'information-overview',
+      descriptionMd: '统计快照与阅读说明',
+      items: [{ type: 'folder', title: 'Folder', note: 'Existing note\n统计快照', children: [
+        { type: 'bookmark', title: 'One', url: 'https://one.example/', searchMeta: { visitCount: 4, activeTimeMs: 1200 }, note: '统计快照' },
+        { type: 'folder', title: 'Empty', children: [] }
+      ] }]
+    });
+    const importedInfo = context.__buildRuntimeTempSectionFromProtocol(infoSnapshot, { sectionId: 'info-imported', color: '#123456', colorLocked: true });
+    assert.equal(importedInfo.items[0].children.length, 2);
+    assert.equal(importedInfo.items[0].children[1].title, 'Empty');
+    assert.equal(importedInfo.items[0].children[0].searchMeta.activeTimeMs, 1200);
+    assert.match(importedInfo.items[0].note, /Existing note/);
+    assert.match(importedInfo.descriptionMd, /阅读说明/);
   } finally { harness.close(); }
 });
 
@@ -373,7 +458,7 @@ test('multi-letter permanent copies, pinned table cells, and on-demand rich JSON
   } finally { harness.close(); }
 });
 
-test('tracking fields share values across table MD/CSV, grid MD and rich JSON; native JSON stays clean', () => {
+test('tracking fields share values across table MD/CSV, grid MD and rich JSON; native JSON stays clean', async () => {
   const h=createHarness();
   try {
     vm.runInContext(fs.readFileSync(path.join(historyRoot,'tracking/time_tracking_client.js'),'utf8'),h.context);
@@ -392,8 +477,26 @@ test('tracking fields share values across table MD/CSV, grid MD and rich JSON; n
     assert.match(grid,/唤醒次数 · 近7天: 7/);assert.match(grid,/活跃时长 · 近30天: 2小时\s*0秒/);
     const rich={title:row.title,url:row.url};h.context.attachSearchMetaToJsonPayloadItem(rich,row,true,fields,snapshot);
     assert.equal(rich.searchMeta.wakeCount,7);assert.equal(rich.searchMeta.activeTimeMs,7200000);
-    assert.deepEqual({...rich.searchMeta.wakeCountRange},{start:1,end:2});assert.deepEqual({...rich.searchMeta.activeTimeRange},{start:3,end:4});
+    assert.equal(rich.searchMeta.wakeCountRange, undefined); assert.equal(rich.searchMeta.activeTimeRange, undefined);
+    h.context.jsonFields = fields;
+    const output = await h.context.buildSearchExportJsonProtocol({ ...h.protocolContext(row), exportSnapshot: snapshot });
+    assert.deepEqual(JSON.parse(JSON.stringify(output.ranges)), { wakeCountRange: {start:1,end:2}, activeTimeRange: {start:3,end:4} });
+    assert.equal(output.items[0].searchMeta.wakeCountRange, undefined);
     const native={title:row.title,url:row.url};h.context.attachSearchMetaToJsonPayloadItem(native,row,false,fields,snapshot);
     assert.equal(native.searchMeta,undefined);
+  } finally { h.close(); }
+});
+
+test('rich JSON keeps a zero visit count and its captured range at the top level', async () => {
+  const h = createHarness();
+  try {
+    h.context.jsonFields = new Set(['visitCount']);
+    const frozenIndex = { urlMap: new Map([[h.row.url, { visitCount: 0, lastVisitTime: 100 }]]) };
+    h.window.HistoryStatsService = { getBookmarkStatsFromIndex: (entry, index) => index.urlMap.get(entry.url) };
+    const snapshot = { ...h.context.getSearchExportSnapshot(), visitIndex: frozenIndex, visitCountRange: { start: 10, end: 20 } };
+    const output = await h.context.buildSearchExportJsonProtocol({ ...h.protocolContext(), exportSnapshot: snapshot });
+    assert.equal(output.items[0].searchMeta.visitCount, 0);
+    assert.equal(output.items[0].searchMeta.visitCountRange, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(output.ranges)), { visitCountRange: { start: 10, end: 20 } });
   } finally { h.close(); }
 });

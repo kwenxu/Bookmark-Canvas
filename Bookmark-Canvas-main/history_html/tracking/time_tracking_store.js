@@ -48,6 +48,7 @@ export async function commitRuntime(runtime, now, operation = null) {
     const retainedReceipts = Object.fromEntries(Object.entries(receipts).sort((a, b) => b[1].revision - a[1].revision).slice(0, RECEIPT_LIMIT));
     const meta = { revision: old.revision + 1, generation: old.generation + (operation ? 1 : 0),
         startedAt: old.startedAt || (touched.length ? runtime.startedAt || now : 0), lastClearedAt: operation ? now : old.lastClearedAt || 0,
+        lastClearedRange: operation ? operation.cleanupRange || null : old.lastClearedRange || null,
         receipts: retainedReceipts, runtime: committed };
     if (operation?.unbookmarked && operation.validateReferences && !operation.validateReferences()) { tx.abort(); await tx.done; throw new Error('bookmark-references-changed'); }
     await metaStore.put(meta, META);

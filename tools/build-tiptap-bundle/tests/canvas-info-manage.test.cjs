@@ -58,6 +58,13 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
   window.crypto = globalThis.crypto;
   window.structuredClone = globalThis.structuredClone;
   window.Intl = globalThis.Intl;
+  let visitMetaReads = 0, visitLedgerReads = 0;
+  window.SearchIndexDb = {
+    getBookmarkVisitMeta: async () => { visitMetaReads++; return { savedAt: 1, manualResetAt: 0 }; },
+    readBookmarkVisitStatsForOverview: async () => { visitLedgerReads++; return { archiveItems: [['github.com/a', 2]],
+      dayBuckets: [[1, [['github.com/a', 1], ['orphan.example', 1]]]], variants: [],
+      missingTargets: [], knownTargets: [], meta: { savedAt: 1, manualResetAt: 0 } }; }
+  };
   window.downloadSearchExportTextFile = async (content, filename, mimeType) => {
     downloads.push({ content, filename, mimeType });
     return true;
@@ -68,7 +75,7 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     createEmptyTempSection: (x, y, opts) => { createdTempCard = { x, y, opts, items: [] }; return 'sec-1'; },
     temp: {
       getSection: () => createdTempCard,
-      insertFromPayload: (_id, items) => { createdTempCard.items = items; }
+      insertFromPayload: (_id, parentId, items) => { assert.equal(parentId, ''); createdTempCard.items = items; }
     },
     renderTempSection: () => {},
     saveCanvasState: () => {}
@@ -82,6 +89,9 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
         ['docs.example/b', { visitCount: 4, lastVisitTime: now - 5000, domain: 'docs.example', title: 'Beta Docs' }]
       ])
     }),
+    ensureVisitWindow: async () => ({ urlMap: new Map([
+      ['github.com/a', { visitCount: 25 }], ['docs.example/b', { visitCount: 4 }]
+    ]) }),
     performIncrementalDeltaSync: async () => {},
     resetVisitStats: async () => now
   };
@@ -166,6 +176,7 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
 
   const ctx = dom.getInternalVMContext();
   ctx.globalThis = window;
+  vm.runInContext(fs.readFileSync(path.join(historyRoot, 'canvas_export_info.js'), 'utf8'), ctx);
   vm.runInContext(canonicalSrc, ctx);
   vm.runInContext(clientSrc, ctx);
   vm.runInContext(fs.readFileSync(path.join(historyRoot, 'favicon_cache.js'), 'utf8'), ctx);
@@ -186,6 +197,13 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     // Both sections default to collapsed, and the empty status bar stays hidden (no phantom bottom gap).
     let rankingSectionInit = modal.querySelector('[data-section="ranking"]');
     let maintenanceSectionInit = modal.querySelector('[data-section="maintenance"]');
+    await new Promise(r => setTimeout(r, 0));
+    assert.match(maintenanceSectionInit.textContent, /访问统计账本/);
+    assert.match(maintenanceSectionInit.textContent, /时间追踪账本/);
+    assert.doesNotMatch(maintenanceSectionInit.textContent, /首次累计|逐日明细/);
+    assert.equal(modal.querySelector('[data-ledger-summary="visit-count"]').textContent, '待计算');
+    assert.equal(visitMetaReads, 0, 'collapsed maintenance does not query visit metadata');
+    assert.equal(visitLedgerReads, 0, 'collapsed maintenance does not load the visit ledger');
     assert.equal(rankingSectionInit.open, false, 'ranking starts collapsed by default');
     assert.equal(maintenanceSectionInit.open, false, 'maintenance starts collapsed by default');
     const statusBar = modal.querySelector('[data-role="info-manage-status"]');
@@ -211,9 +229,24 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     toggleAllBtn.click();
     assert.equal(rankingSectionInit.open, true);
     assert.equal(maintenanceSectionInit.open, true);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(modal.querySelector('[data-ledger-summary="visit-count"]').textContent, '2');
+    assert.match(modal.querySelector('[data-ledger-summary="time-size"]').textContent, /约/);
+    assert.equal(visitLedgerReads, 1, 'expansion computes the missing summary once');
     toggleAllBtn.click();
     assert.equal(rankingSectionInit.open, false);
     assert.equal(maintenanceSectionInit.open, false);
+    await new Promise(r => setTimeout(r, 20));
+    const metaReadsWhileClosed = visitMetaReads;
+    [...modal.querySelectorAll('.info-manage-tool-btn')].find(b => b.textContent.includes('刷新')).click();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(visitMetaReads, metaReadsWhileClosed, 'refresh while collapsed does not query the summary');
+    maintenanceSectionInit.querySelector('summary').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(modal.querySelector('[data-ledger-summary="visit-count"]').textContent, '2');
+    assert.equal(visitLedgerReads, 1, 'reopening reuses the unchanged visit ledger summary');
+    maintenanceSectionInit.querySelector('summary').click();
+    await new Promise(r => setTimeout(r, 20));
 
     const foldKey = 'bcs_info_manage_section_open_v1';
     rankingSectionInit.querySelector('summary').click();
@@ -253,14 +286,35 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     assert.equal(firstNote.hidden, false);
     helpButtons[0].click();
     assert.equal(firstNote.hidden, true);
+    const visitHelp = maintenanceSectionInit.querySelectorAll('.info-manage-help-note')[1];
+    helpButtons[1].click();
+    assert.equal(visitHelp.hidden, false);
+    assert.match(visitHelp.textContent, /清空全部历史/);
+    assert.match(visitHelp.textContent, /超过 500 个.*近期约 90 天/);
+    helpButtons[1].click();
     assert.ok([...maintenanceSectionInit.querySelectorAll('.info-manage-btn')].some(b => b.textContent.includes('重新校准')));
     assert.ok([...maintenanceSectionInit.querySelectorAll('.info-manage-btn')].some(b => b.textContent.includes('清空重置')));
     assert.ok([...maintenanceSectionInit.querySelectorAll('.info-manage-btn')].some(b => b.textContent.includes('清除数据')));
-    assert.ok([...maintenanceSectionInit.querySelectorAll('.info-manage-btn')].some(b => b.textContent.includes('清理未收藏')));
+    assert.ok([...maintenanceSectionInit.querySelectorAll('.info-manage-btn')].some(b => b.textContent.includes('清理废弃记录')));
+    const orphanRow = maintenanceSectionInit.querySelector('[data-reminder-target="unbookmarked"]');
+    assert.match(orphanRow.textContent, /废弃记录是已不在永久或临时书签中的网址的时间追踪记录/);
+    assert.match(orphanRow.textContent, /清理前重新收藏可接续累计，清理后无法恢复/);
+    orphanRow.querySelector('button').click();
+    const orphanConfirm = window.document.querySelector('.canvas-info-manage-confirm');
+    assert.match(orphanConfirm.textContent, /书签与访问统计不受影响/);
+    assert.ok(orphanConfirm.querySelector('button[value="cancel"]'));
+    orphanConfirm.close('cancel');
 
     // Expand ranking section for live session & leaderboard assertions.
     rankingSectionInit.open = true;
     rankingSectionInit.dispatchEvent(new window.Event('toggle'));
+    const rankingViewport = modal.querySelector('.info-manage-ranking-viewport');
+    assert.equal(rankingViewport.querySelector('.info-manage-ranking-list').nextElementSibling, rankingViewport.querySelector('.info-manage-ranking-actions'));
+    const summary = modal.querySelector('[data-role="kpi-strip"]');
+    assert.equal(summary.querySelectorAll('.info-manage-kpi').length, 3);
+    assert.match(summary.textContent, /废弃记录/);
+    assert.doesNotMatch(summary.textContent, /追踪数据|长期累计/);
+    assert.match(maintenanceSectionInit.textContent, /废弃记录/);
 
     // 2. Currently Tracking live table & click-to-switch-tab
     const liveRow = modal.querySelector('.info-manage-live-row');
@@ -314,31 +368,185 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     modal.querySelector('[data-entity="bookmark"]').click();
     await new Promise(r => setTimeout(r, 20));
 
-    // 4. Ranking exports (JSON, HTML, MD, CSV, and Canvas Temp Card)
+    // Exercise the real protocol bridge, including its normalization of item metadata.
+    const canvasSrc = fs.readFileSync(path.join(historyRoot, 'bookmark_canvas_module.js'), 'utf8');
+    const storageSrc = fs.readFileSync(path.join(historyRoot, 'storageBCS/storageBCS_core.js'), 'utf8');
+    const extract = name => {
+      const start = canvasSrc.search(new RegExp(`function ${name}\\(`));
+      const end = canvasSrc.indexOf('\n}', start);
+      assert.ok(start >= 0 && end >= 0);
+      return canvasSrc.slice(start, end + 2);
+    };
+    const sourcesStart = canvasSrc.indexOf('const SPECIAL_TEMP_SOURCE_SET =');
+    vm.runInContext([
+      canvasSrc.slice(sourcesStart, canvasSrc.indexOf('\n', sourcesStart)),
+      extract('__cloneCanvasProtocolJson'), extract('__normalizePositiveInt'), storageSrc
+    ].join('\n'), ctx);
+
+    // 4. Ranking exports (note JSON, field JSON, CSV, and Canvas Temp Card)
     modal.querySelector('[data-role="ranking-export-btn"]').click();
     const exportBtns = [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')];
-    for (const label of ['导出 JSON', '导出 HTML', '导出 MD', '导出 CSV']) {
+    assert.deepEqual(exportBtns.map(b => b.textContent.trim()), ['JSON · 备注', 'JSON · 字段', '导出 CSV', '生成临时卡片']);
+    assert.ok(modal.querySelector('.info-manage-json-help .fa-question-circle'));
+    assert.equal(modal.querySelector('.info-manage-json-help').parentElement.className, 'info-manage-export-heading');
+    assert.doesNotMatch(modal.querySelector('.info-manage-export-drawer').textContent, /卡片中显示统计备注/);
+    const exportHelpButton = modal.querySelector('.info-manage-json-help');
+    const exportHelpBubble = modal.querySelector('.info-manage-export-help-bubble');
+    assert.equal(exportHelpBubble.hidden, true);
+    exportHelpButton.click();
+    assert.equal(exportHelpBubble.hidden, false);
+    assert.equal(exportHelpButton.getAttribute('aria-expanded'), 'true');
+    assert.match(exportHelpBubble.textContent, /导入不会保留这些额外字段/);
+    assert.equal(window.document.querySelector('.canvas-export-help-dialog'), null);
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(exportHelpBubble.hidden, true);
+    assert.equal(exportHelpButton.getAttribute('aria-expanded'), 'false');
+    assert.equal(modal.open, true);
+    assert.equal(window.document.activeElement, exportHelpButton);
+    assert.equal(downloads.length, 0);
+    assert.equal(modal.querySelector('[data-role="ranking-export-btn"]').className, modal.querySelector('[data-role="live-export-btn"]').className);
+    for (const label of ['JSON · 备注', 'JSON · 字段', '导出 CSV']) {
       modal.querySelector('[data-role="ranking-export-btn"]').click();
       if (!modal.querySelector('.info-manage-export-drawer')) modal.querySelector('[data-role="ranking-export-btn"]').click();
       const target = [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes(label));
       target.click();
       await new Promise(r => setTimeout(r, 20));
     }
-    assert.equal(downloads.length, 4);
+    assert.equal(downloads.length, 3);
     const exportedJson = JSON.parse(downloads[0].content);
     assert.equal(exportedJson.format, 'bookmark-canvas-section');
     assert.equal(exportedJson.items.length, 2);
     assert.match(exportedJson.items[0].note, /综合时长/);
-    assert.match(downloads[1].content, /NETSCAPE-Bookmark-file-1/);
-    assert.match(downloads[2].content, /Alpha Repo/);
-    assert.match(downloads[3].content, /"Alpha Repo"/);
+    assert.equal(exportedJson.items[0].noteColor, 'gray');
+    assert.equal(exportedJson.items[0].searchMeta.compositeMs, exportedJson.items[0].searchMeta.activeTimeMs);
+    assert.equal(exportedJson.items[0].searchMeta.wakeCount, 6);
+    assert.equal(exportedJson.exportInfo, undefined);
+    assert.match(exportedJson.descriptionMd, /来源：Bookmark Canvas（书签画布） · https:\/\/github\.com\/Browser-bookmark-hub\/Bookmark-Canvas/);
+    const metaJson = JSON.parse(downloads[1].content);
+    assert.equal(metaJson.descriptionMd, '');
+    assert.equal(metaJson.items[0].note, undefined);
+    assert.ok(metaJson.items[0].searchMeta.activeTimeMs > 0);
+    assert.equal(metaJson.items[0].searchMeta.wakeCount, 6);
+    assert.ok(metaJson.capturedAt);
+    assert.equal(typeof metaJson.exportInfo, 'string');
+    assert.doesNotMatch(metaJson.exportInfo, /[\r\n]/);
+    assert.deepEqual(Object.keys(metaJson).slice(Object.keys(metaJson).indexOf('descriptionMd'), Object.keys(metaJson).indexOf('descriptionMd') + 4), ['descriptionMd', 'capturedAt', 'ranges', 'exportInfo']);
+    for (const line of window.CanvasExportInfo.metricGuide(true, new Set(['visitCount', 'wakeCount', 'activeTime']))) assert.ok(metaJson.exportInfo.includes(line));
+    assert.equal(metaJson.items[0].searchMeta.capturedAt, undefined);
+    assert.equal(metaJson.items[0].searchMeta.activeTimeRange, undefined);
+    for (const field of Object.keys(metaJson.items[0].searchMeta)) {
+      assert.ok(metaJson.exportInfo.includes(field), `ranking guide explains ${field}`);
+    }
+    assert.match(metaJson.exportInfo, /来源：Bookmark Canvas/);
+    assert.match(metaJson.exportInfo, /visitCountRange/);
+    const transferSrc = fs.readFileSync(path.join(historyRoot, 'transfer_AI_sync/import-export-transfer-feature.js'), 'utf8');
+    const importStart = transferSrc.indexOf('async function importJsonBookmarks(');
+    const importEnd = transferSrc.indexOf('\n}', importStart);
+    assert.ok(importStart >= 0 && importEnd > importStart);
+    vm.runInContext(transferSrc.slice(importStart, importEnd + 2), ctx);
+    let nextImportId = 0;
+    Object.assign(ctx, {
+      CanvasState: { tempSections: [] },
+      getTempSectionBaseSize: () => ({ width: 200, height: 200 }),
+      __resolveCanvasImportPlacement: () => ({ x: 0, y: 0 }),
+      allocateTempSectionId: () => `import-section-${++nextImportId}`,
+      allocateTempItemId: () => `import-item-${++nextImportId}`,
+      formatTimestampForTitle: () => '', getTempSectionDefaultColor: () => '#123456',
+      __getDefaultTempColorLockedState: () => true,
+      __coerceDescriptionSourceToHtml: value => value, __normalizeCanvasRichHtml: value => value,
+      renderTempNode: () => {}, applyTempSectionAutoSizeIfNeeded: () => {}
+    });
+    const importedNote = await ctx.importJsonBookmarks(JSON.stringify(exportedJson), '', { suppressSave: true, suppressToast: true });
+    const importedMeta = await ctx.importJsonBookmarks(JSON.stringify(metaJson), '', { suppressSave: true, suppressToast: true });
+    assert.match(importedNote.section.items[0].note, /综合时长/);
+    assert.equal(importedNote.section.items[0].noteColor, 'gray');
+    assert.equal(importedMeta.section.items[0].note, undefined);
+    assert.equal(importedMeta.section.items[0].searchMeta, undefined);
+    assert.notEqual(importedNote.section.items[0].id, importedMeta.section.items[0].id);
+    assert.match(downloads[2].content, /"Alpha Repo"/);
+    const csvLines = downloads[2].content.replace(/^\uFEFF/, '').split('\r\n');
+    assert.match(csvLines[0], /^"#","名称"/);
+    assert.match(csvLines[0], /"导出时间"$/);
+    assert.doesNotMatch(downloads[2].content, /阅读说明|来源：Bookmark Canvas/);
+    const columnCounts = csvLines.map(line => (line.match(/"(?:[^"]|"")*"(?:,|$)/g) || []).length);
+    assert.ok(columnCounts.every(count => count === 10));
+
+    modal.querySelector('[data-range="7"]').click();
+    await new Promise(r => setTimeout(r, 20));
+    modal.querySelector('[data-role="ranking-export-btn"]').click();
+    [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes('JSON · 字段')).click();
+    await new Promise(r => setTimeout(r, 20));
+    const timeWindow = JSON.parse(downloads.at(-1).content).ranges;
+    assert.ok(timeWindow.activeTimeRange.start < timeWindow.activeTimeRange.end);
+    assert.deepEqual(timeWindow.activeTimeRange, timeWindow.wakeCountRange);
+    assert.equal(timeWindow.visitCountRange, null, 'visit counts remain lifetime for time ranking');
+    assert.equal(timeWindow.ranges, undefined);
+    const metricSelect = modal.querySelector('select[aria-label="排行指标"]');
+    metricSelect.value = 'visits';
+    metricSelect.dispatchEvent(new window.Event('change'));
+    await new Promise(r => setTimeout(r, 20));
+    modal.querySelector('[data-role="ranking-export-btn"]').click();
+    [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes('JSON · 字段')).click();
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(JSON.parse(downloads.at(-1).content).ranges.visitCountRange.start > 0);
+    metricSelect.value = 'composite';
+    metricSelect.dispatchEvent(new window.Event('change'));
+    modal.querySelector('[data-range="all"]').click();
+    await new Promise(r => setTimeout(r, 20));
+
+    for (const entity of ['folder', 'domain']) {
+      modal.querySelector(`[data-entity="${entity}"]`).click();
+      await new Promise(r => setTimeout(r, 20));
+      modal.querySelector('[data-role="ranking-export-btn"]').click();
+      [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes('JSON · 字段')).click();
+      await new Promise(r => setTimeout(r, 20));
+      const group = JSON.parse(downloads.at(-1).content).items[0];
+      assert.equal(group.type, 'folder');
+      assert.equal(group.note, undefined);
+      assert.ok(group.searchMeta.bookmarkCount > 0);
+      assert.ok(group.searchMeta.activeTimeMs > 0);
+      assert.match(JSON.parse(downloads.at(-1).content).exportInfo, /bookmarkCount/);
+    }
+    modal.querySelector('[data-role="live-export-btn"]').click();
+    modal.querySelector('.info-manage-json-help').click();
+    assert.match(modal.querySelector('.info-manage-export-help-bubble').textContent, /导入不会保留这些额外字段/);
+    assert.equal(modal.querySelector('.info-manage-export-help-bubble').hidden, false);
+    assert.equal(window.document.querySelector('.canvas-export-help-dialog'), null);
+    modal.querySelector('.info-manage-json-help').click();
+    assert.equal(modal.querySelector('.info-manage-export-help-bubble').hidden, true);
+    [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes('JSON · 字段')).click();
+    await new Promise(r => setTimeout(r, 20));
+    const live = JSON.parse(downloads.at(-1).content).items[0];
+    assert.equal(live.note, undefined);
+    assert.equal(live.searchMeta.state, 'ACTIVE');
+    assert.ok(Number.isFinite(live.searchMeta.activeRatio));
+    assert.equal(live.searchMeta.visitCount, undefined);
+    const liveExport = JSON.parse(downloads.at(-1).content);
+    assert.deepEqual(liveExport.ranges, { wakeCountRange: null, activeTimeRange: null });
+    const liveGuide = liveExport.exportInfo;
+    for (const field of Object.keys(live.searchMeta)) assert.ok(liveGuide.includes(field), `live guide explains ${field}`);
+    modal.querySelector('[data-role="live-export-btn"]').click();
+    [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes('JSON · 备注')).click();
+    await new Promise(r => setTimeout(r, 20));
+    const liveNote = JSON.parse(downloads.at(-1).content).items[0];
+    assert.equal(liveNote.noteColor, 'gray');
+    assert.equal(liveNote.searchMeta.compositeMs, liveNote.searchMeta.activeTimeMs);
+    modal.querySelector('[data-role="live-export-btn"]').click();
+    [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes('导出 CSV')).click();
+    await new Promise(r => setTimeout(r, 20));
+    assert.doesNotMatch(downloads.at(-1).content, /阅读说明|来源：Bookmark Canvas/);
+    assert.match(downloads.at(-1).content, /导出时间/);
+    modal.querySelector('[data-entity="bookmark"]').click();
+    await new Promise(r => setTimeout(r, 20));
 
     // Generate Temp Card directly on Canvas
+    window.localStorage.setItem('bcs_info_manage_export_metric_note', '0');
     modal.querySelector('[data-role="ranking-export-btn"]').click();
     const toTempBtn = [...modal.querySelectorAll('.info-manage-export-drawer .info-manage-chip-btn')].find(b => b.textContent.includes('生成临时卡片'));
     toTempBtn.click();
     await new Promise(r => setTimeout(r, 20));
     assert.ok(createdTempCard && createdTempCard.items.length === 2, 'creates temporary card on canvas');
+    assert.equal(createdTempCard.items[0].noteColor, 'gray');
 
     // Settings live inside tracking, and the state help uses a separate dialog.
     await window.CanvasInfoManage.open();
@@ -375,6 +583,9 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     await new Promise(r => setTimeout(r, 20));
     const trackingSwitch = modal.querySelector('[data-role="header-tracking-toggle"]');
     assert.equal(trackingSwitch.checked, false, 'another sidebar pause updates this switch');
+    assert.equal(trackingSwitch.getAttribute('aria-label'), '时间追踪');
+    assert.equal(trackingSwitch.closest('.info-manage-switch-row').querySelector('h2').textContent, '时间追踪');
+    assert.equal(modal.querySelector('[data-role="toggle-label"]'), null);
     assert.equal(modal.querySelectorAll('[data-role="header-tracking-toggle"]').length, 1);
 
     // Toggling the switch on is quiet and does not show a sticky "已完成" footer bar.
@@ -402,12 +613,19 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     months.dispatchEvent(new window.Event('change'));
     await new Promise(r => setTimeout(r, 20));
     assert.equal(reminderState.intervalMonths, 12);
-    assert.match(reminder.textContent, /已自动保存/);
+    assert.doesNotMatch(reminder.textContent, /已自动保存|确认提醒后更新起点/);
     assert.doesNotMatch(reminder.textContent, /保存设置/);
     const toggle = reminder.querySelector('input[type=checkbox]');
+    assert.equal(toggle.getAttribute('role'), 'switch');
+    assert.equal(toggle.getAttribute('aria-labelledby'), 'info-reminder-label');
+    assert.equal(toggle.labels[0].textContent, '启用定期提醒（1–120 个月）');
+    assert.equal(months.getAttribute('aria-describedby'), 'info-reminder-range');
+    assert.ok(months.compareDocumentPosition(toggle) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'interval precedes the reminder switch');
     toggle.checked = false; toggle.dispatchEvent(new window.Event('change'));
     await new Promise(r => setTimeout(r, 20));
     assert.equal(reminderState.enabled, false);
+    assert.equal(months.disabled, true);
+    assert.equal(months.closest('.info-reminder-interval').classList.contains('is-disabled'), true);
     assert.match(reminder.textContent, /已关闭/);
     for (const value of [true, false, true]) {
       toggle.checked = value; toggle.dispatchEvent(new window.Event('change'));
@@ -415,6 +633,8 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     await new Promise(r => setTimeout(r, 20));
     assert.equal(reminderState.enabled, true, 'rapid changes retain the latest switch value');
     assert.equal(toggle.checked, true);
+    assert.equal(months.disabled, false);
+    assert.equal(months.closest('.info-reminder-interval').classList.contains('is-disabled'), false);
     months.value = '121'; months.dispatchEvent(new window.Event('input')); months.dispatchEvent(new window.Event('change'));
     await new Promise(r => setTimeout(r, 20));
     assert.equal(reminderState.intervalMonths, 12, 'invalid values are not saved');
@@ -440,9 +660,182 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     await new Promise(r => setTimeout(r, 20));
     assert.equal(storage.bcs_maintenance_reminder_v1.enabled, false, 'switch saves despite old background');
     assert.match(fallback.textContent, /已关闭/);
+
+    // Preferences survive a fresh module/page; search text and expansion state are temporary.
+    const prefKey = 'bcs_info_manage_ranking_preferences_v1';
+    const cleanupKey = 'bcs_info_manage_cleanup_range_v1';
+    const savedMetric = modal.querySelector('select[aria-label="排行指标"]');
+    savedMetric.value = 'visits';
+    savedMetric.dispatchEvent(new window.Event('change'));
+    await new Promise(r => setTimeout(r, 20));
+    modal.querySelector('[data-range="30"]').click();
+    await new Promise(r => setTimeout(r, 20));
+    modal.querySelector('[data-entity="domain"]').click();
+    await new Promise(r => setTimeout(r, 20));
+    const savedLimit = modal.querySelector('select[aria-label="展示条数"]');
+    savedLimit.value = 'all';
+    savedLimit.dispatchEvent(new window.Event('change'));
+    const savedCleanup = modal.querySelector('select[aria-label="清理范围"]');
+    savedCleanup.value = 'all';
+    savedCleanup.dispatchEvent(new window.Event('change'));
+    const query = modal.querySelector('.info-manage-search-input');
+    query.value = 'temporary search';
+    query.dispatchEvent(new window.Event('input'));
+    await new Promise(r => setTimeout(r, 150));
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(prefKey)), { metric: 'visits', entity: 'domain', range: '30', limit: 'all' });
+    assert.equal(window.localStorage.getItem(cleanupKey), 'all');
     modal.close();
+    modal.remove();
+    vm.runInContext(patchedManage, ctx);
+    await window.CanvasInfoManage.open();
+    const restored = window.document.getElementById('canvasInfoManageModal');
+    assert.equal(restored.querySelector('select[aria-label="排行指标"]').value, 'visits');
+    assert.equal(restored.querySelector('[data-range="30"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(restored.querySelector('[data-entity="domain"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(restored.querySelector('select[aria-label="展示条数"]').value, 'all');
+    assert.equal(restored.querySelector('select[aria-label="清理范围"]').value, 'all');
+    assert.equal(restored.querySelector('.info-manage-search-input').value, '');
+    const clearControl = restored.querySelector('select[aria-label="清理范围"]');
+    clearControl.closest('.info-manage-row-control').querySelector('button').click();
+    const allConfirm = window.document.querySelector('.canvas-info-manage-confirm');
+    assert.match(allConfirm.textContent, /全部时间追踪记录/);
+    allConfirm.close('cancel');
+
+    // A change from another window is read on reopening, not applied during a pending cleanup.
+    window.localStorage.setItem(cleanupKey, '7');
+    window.localStorage.setItem(prefKey, JSON.stringify({ metric: 'wakes', entity: 'folder', range: '7', limit: '100' }));
+    window.dispatchEvent(new window.StorageEvent('storage', { key: cleanupKey, newValue: '7' }));
+    assert.equal(clearControl.value, 'all');
+    restored.close();
+    await window.CanvasInfoManage.open();
+    assert.equal(restored.querySelector('select[aria-label="清理范围"]').value, '7');
+    assert.equal(restored.querySelector('select[aria-label="排行指标"]').value, 'wakes');
+    assert.equal(restored.querySelector('[data-entity="folder"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(restored.querySelector('[data-range="7"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(restored.querySelector('select[aria-label="展示条数"]').value, '100');
+    restored.close();
+    restored.remove();
+
+    // Corrupt or unknown saved values cannot turn into an unintended cleanup scope.
+    window.localStorage.setItem(cleanupKey, 'invalid');
+    window.localStorage.setItem(prefKey, JSON.stringify({ metric: 'invalid', entity: 'folder', range: 'invalid', limit: 'invalid' }));
+    vm.runInContext(patchedManage, ctx);
+    await window.CanvasInfoManage.open();
+    const sanitized = window.document.getElementById('canvasInfoManageModal');
+    assert.equal(sanitized.querySelector('select[aria-label="清理范围"]').value, '1');
+    assert.equal(sanitized.querySelector('select[aria-label="排行指标"]').value, 'composite');
+    assert.equal(sanitized.querySelector('[data-entity="folder"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(sanitized.querySelector('[data-range="all"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(sanitized.querySelector('select[aria-label="展示条数"]').value, '15');
+    sanitized.close();
     assert.equal(openSourceOpened, 0);
   } finally {
     dom.window.close();
   }
+});
+
+test('leaderboard loads batches within the selected top limit and preserves scroll and focus', () => {
+  const dom = new JSDOM('<!doctype html><div id="viewport" tabindex="0"><div id="list"></div><div id="actions"></div></div>', { url: 'https://canvas.test/', runScripts: 'outside-only' });
+  const { window } = dom;
+  try {
+    const start = manageSrc.indexOf('    function populateRankingList(');
+    const end = manageSrc.indexOf('    function renderSettingsSection(', start);
+    assert.ok(start >= 0 && end > start);
+    const harness = `
+      const RANKING_BATCH_SIZE = 15;
+      const rankingState = { limit: '50', metric: 'composite', entity: 'bookmark', range: 'all', query: '' };
+      let cachedRankingRows = [];
+      const t = (zh, en) => zh;
+      const isZh = () => true;
+      function node(tag, text, parent, cls) { const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; if (parent) parent.append(el); return el; }
+      function button(text, parent, action, cls) { const el = node('button', text, parent, cls); el.type = 'button'; el.addEventListener('click', action); return el; }
+      function createFaviconElement() { return document.createElement('span'); }
+      function openBookmarkTarget() {}
+      function formatDuration(ms) { return String(ms); }
+      function buildRowMetricSummary(row) { return row.title; }
+      ${manageSrc.slice(start, end)}
+      window.rankingTest = { state: rankingState, setRows(rows) { cachedRankingRows = rows; }, render: populateRankingList };
+    `;
+    vm.runInContext(harness, dom.getInternalVMContext());
+    const { state, setRows, render } = window.rankingTest;
+    const list = window.document.getElementById('list');
+    const viewport = window.document.getElementById('viewport');
+    const actions = window.document.getElementById('actions');
+    assert.equal(actions.parentElement, viewport, 'loading controls scroll with the ranking list');
+    list._rankingViewport = viewport;
+    list._rankingActions = actions;
+    const rows = Array.from({ length: 120 }, (_, index) => ({ kind: 'bookmark', title: `Bookmark ${index + 1}`, url: `https://example.com/${index + 1}`, compositeMs: 1000 - index, wakeCount: 1, visitCount: 1 }));
+    const count = () => list.querySelectorAll('.info-ranking-item').length;
+    const action = name => actions.querySelector(`[data-ranking-action="${name}"]`);
+    setRows(rows);
+    render(list, rows, '');
+    assert.equal(count(), 15);
+    assert.match(actions.textContent, /剩 35/);
+    assert.equal(action('less'), null);
+    viewport.scrollTop = 55;
+    action('more').focus();
+    action('more').click();
+    assert.equal(count(), 30);
+    assert.equal(viewport.scrollTop, 55);
+    assert.equal(window.document.activeElement, viewport);
+    assert.match(actions.textContent, /剩 20/);
+    assert.equal(state.limit, '50');
+    action('more').focus();
+    action('more').click();
+    assert.equal(count(), 45);
+    assert.match(actions.textContent, /剩 5/);
+    assert.equal(action('more'), null, 'one batch remaining does not duplicate the expand-all action');
+    assert.ok(action('all'));
+    assert.equal(window.document.activeElement, viewport);
+    action('all').focus();
+    action('all').click();
+    assert.equal(count(), 50);
+    assert.equal(state.limit, '50');
+    assert.equal(action('more'), null);
+    assert.equal(window.document.activeElement, viewport);
+    viewport.scrollTop = 150;
+    action('less').focus();
+    action('less').click();
+    assert.equal(count(), 15);
+    assert.equal(viewport.scrollTop, 0);
+    assert.equal(window.document.activeElement, viewport);
+    state.limit = '100';
+    render(list, rows, '');
+    assert.equal(count(), 15);
+    assert.match(actions.textContent, /剩 85/);
+    state.limit = 'all';
+    render(list, rows, '');
+    assert.equal(count(), 15);
+    assert.match(actions.textContent, /剩 105/);
+    action('more').click();
+    viewport.scrollTop = 80;
+    const selected = list.querySelectorAll('.info-ranking-item')[8];
+    selected.focus();
+    rows[0].compositeMs += 10;
+    render(list, rows, '');
+    assert.equal(count(), 30, 'refresh keeps the expanded count');
+    assert.equal(viewport.scrollTop, 80, 'refresh preserves scroll position');
+    assert.match(window.document.activeElement.textContent, /Bookmark 9/, 'refresh preserves the focused row');
+    state.limit = '50';
+    const thirtyRows = rows.slice(0, 30);
+    setRows(thirtyRows);
+    render(list, thirtyRows, '');
+    assert.equal(count(), 15);
+    assert.match(actions.textContent, /剩 15/);
+    assert.equal(action('more'), null, 'exactly one batch remaining uses a single expand action');
+    assert.ok(action('all'));
+    action('all').click();
+    assert.equal(count(), 30);
+    assert.ok(action('less'));
+    state.query = 'different';
+    const subset = rows.slice(0, 3);
+    setRows(subset);
+    render(list, subset, '');
+    assert.equal(count(), 3);
+    assert.equal(actions.children.length, 0);
+    assert.equal(viewport.scrollTop, 0, 'changing filters resets the view');
+    render(list, [], 'no statistics');
+    assert.match(list.textContent, /no statistics/);
+    assert.equal(actions.children.length, 0);
+  } finally { dom.window.close(); }
 });

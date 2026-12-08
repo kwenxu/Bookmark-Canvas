@@ -6,10 +6,21 @@ const { test } = require('node:test');
 const { JSDOM } = require('jsdom');
 
 const source = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/canvas_info_metrics.js'), 'utf8');
+const storageSource = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/storageBCS/storageBCS_core.js'), 'utf8');
+const canvasSource = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/bookmark_canvas_module.js'), 'utf8');
+
+function extract(source, name) {
+  const start = source.search(new RegExp(`function ${name}\\(`));
+  const end = source.indexOf('\n}', start);
+  assert.ok(start >= 0 && end >= 0, name);
+  return source.slice(start, end + 2);
+}
 
 function fixture() {
   const dom = new JSDOM('<!doctype html><div class="temp-canvas-node canvas-info-lightbox-card" data-section-id="s"><div class="bookmark-tree"><div class="tree-node"><div class="tree-item" data-node-id="folder" data-node-type="folder">Folder</div><div class="tree-children expanded"><div class="tree-node"><div class="tree-item" data-node-id="one" data-node-type="bookmark" data-node-url="https://one.example/">One</div></div></div></div></div></div>', { url: 'https://example.test/', runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
+  window.HTMLDialogElement.prototype.showModal ||= function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close ||= function () { this.open = false; this.dispatchEvent(new window.Event('close')); };
   const folder = { id: 'folder', type: 'folder', dateAdded: 1735689600000, children: [{ id: 'one', type: 'bookmark', url: 'https://one.example/', dateAdded: 1735776000000 }] };
   let resolveStats;
   let ready = false;
@@ -28,11 +39,148 @@ function fixture() {
     const value = rawItem.dateAdded;
     return { timestamp: value || 0, dateOnly: value ? new Date(value).toISOString().slice(0, 10) : '', text: value ? new Date(value).toISOString() : '' };
   };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/canvas_export_info.js'), 'utf8'), dom.getInternalVMContext());
   vm.runInContext(source, dom.getInternalVMContext());
   return { dom, window, card: window.document.querySelector('.temp-canvas-node'), folder, requested, resolve: () => resolveStats(), urlMap };
 }
 
 const waitFrame = () => new Promise(resolve => setTimeout(resolve, 60));
+
+test('information exports include collapsed descendants, hierarchy and statistic snapshots', async () => {
+  const f = fixture();
+  try {
+    f.window.structuredClone = value => JSON.parse(JSON.stringify(value));
+    f.folder.searchMeta = { ranges: { old: true }, capturedAt: 'old', visitCountRange: { start: 1, end: 2 } };
+    f.folder.note = 'Original note';
+    f.folder.noteColor = 'red';
+    f.folder.children[0].note = 'Previously orange';
+    f.folder.children[0].noteColor = 'orange';
+    f.folder.children.push({ id: 'empty', type: 'folder', title: 'Empty', children: [] });
+    f.window.getTempSection = () => ({ items: [f.folder], descriptionMd: 'Original\ndescription' });
+    const overlay = f.window.document.createElement('div');
+    overlay.className = 'canvas-info-lightbox-overlay';
+    overlay.innerHTML = '<div class="canvas-mermaid-lightbox-header"><button data-action="help"></button><button data-action="zoom-in"></button><button class="btn-close"></button></div>';
+    f.card.parentElement.appendChild(overlay);
+    overlay.appendChild(f.card);
+    const downloads = [];
+    f.window.downloadSearchExportTextFile = async (content, name) => { downloads.push({ content, name }); return true; };
+    f.window.CanvasProtocolBridge = { buildTempSectionJsonProtocol: section => ({ format: 'bookmark-canvas-section', schemaVersion: 2, sectionType: 'temporary', ...section }) };
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    assert.deepEqual([...overlay.querySelector('.canvas-mermaid-lightbox-header').children].map(el => el.dataset.action || 'close'), ['help', 'zoom-in', 'close']);
+    const exportControl = f.card.querySelector('.canvas-info-export');
+    const help = exportControl.querySelector('.canvas-info-export-help');
+    assert.equal(help.getAttribute('aria-haspopup'), 'dialog');
+    assert.ok(help.querySelector('.fa-question-circle'));
+    assert.equal(f.card.querySelector('.canvas-info-fields').nextElementSibling, exportControl);
+    assert.equal(exportControl.querySelector('summary').textContent, '导出');
+    f.resolve();
+    await waitFrame();
+    exportControl.querySelector('summary').click();
+    assert.equal(exportControl.open, true);
+    help.click();
+    const helpDialog = f.window.document.querySelector('.canvas-export-help-dialog');
+    assert.equal(helpDialog.open, true, 'import explanation opens without starting an export');
+    assert.match(helpDialog.textContent, /导入时不会保留/);
+    helpDialog.querySelector('.info-manage-close-btn').click();
+    assert.equal(f.window.document.querySelector('.canvas-export-help-dialog'), null);
+    assert.equal(downloads.length, 0);
+    exportControl.querySelectorAll('.canvas-info-export-btn')[0].click();
+    await waitFrame();
+    assert.equal(exportControl.open, false);
+    exportControl.querySelector('summary').click();
+    exportControl.querySelectorAll('.canvas-info-export-btn')[1].click();
+    await waitFrame();
+    const json = JSON.parse(downloads[0].content);
+    assert.equal(json.sectionType, 'temporary');
+    assert.equal(json.items[0].children.length, 2);
+    assert.equal(json.items[0].note, 'Original note');
+    assert.equal(json.items[0].noteColor, 'red');
+    assert.equal(json.items[0].children[0].noteColor, 'orange');
+    assert.equal(json.items[0].children[1].noteColor, undefined);
+    assert.equal(f.folder.children[0].noteColor, 'orange');
+    assert.equal(json.descriptionMd, 'Original\ndescription');
+    assert.equal(typeof json.exportInfo, 'string');
+    assert.doesNotMatch(json.exportInfo, /[\r\n]/);
+    assert.deepEqual(Object.keys(json).slice(Object.keys(json).indexOf('descriptionMd'), Object.keys(json).indexOf('descriptionMd') + 4), ['descriptionMd', 'capturedAt', 'ranges', 'exportInfo']);
+    for (const line of f.window.CanvasExportInfo.metricGuide(true, new Set(['visitCount', 'wakeCount', 'activeTime']))) assert.ok(json.exportInfo.includes(line));
+    assert.deepEqual(f.folder.searchMeta.ranges, { old: true });
+    assert.match(json.exportInfo, /来源：Bookmark Canvas/);
+    assert.match(json.exportInfo, /首次活跃不算唤醒/);
+    assert.match(json.exportInfo, /并非纯阅读时长/);
+    assert.deepEqual(json.ranges, { visitCountRange: null, wakeCountRange: null, activeTimeRange: null });
+    for (const item of [json.items[0], ...json.items[0].children]) {
+      for (const key of ['ranges', 'capturedAt', 'visitCountRange', 'wakeCountRange', 'activeTimeRange']) assert.equal(item.searchMeta[key], undefined);
+    }
+    assert.equal(json.items[0].searchMeta.visitCount, 9);
+    assert.equal(json.items[0].children[0].searchMeta.visitCount, 4);
+    assert.match(downloads[1].content, /"2","1","1","1","bookmark"/);
+    assert.match(downloads[1].content, /"3","1","2","1","folder","Empty"/);
+    assert.match(downloads[1].content, /统计时间范围/);
+    assert.doesNotMatch(downloads[1].content, /阅读说明|来源：Bookmark Canvas/);
+    const csvLines = downloads[1].content.replace(/^\uFEFF/, '').split('\r\n');
+    assert.match(csvLines[0], /^"节点ID","父节点ID"/);
+    assert.match(csvLines[0], /"统计时间范围"$/);
+    const columnCounts = csvLines.map(line => (line.match(/"(?:[^"]|"")*"(?:,|$)/g) || []).length);
+    assert.ok(columnCounts.every(count => count === 17));
+    cleanup();
+    assert.equal(overlay.querySelectorAll('.canvas-info-export-btn').length, 0);
+  } finally { f.dom.window.close(); }
+});
+
+test('permanent-copy information export reads its complete protocol and description', async () => {
+  const f = fixture();
+  try {
+    f.card.classList.remove('temp-canvas-node');
+    f.card.classList.add('permanent-bookmark-section');
+    f.card.dataset.permanentSectionCopyId = 'copy-1';
+    const overlay = f.window.document.createElement('div');
+    overlay.className = 'canvas-info-lightbox-overlay';
+    overlay.innerHTML = '<div class="canvas-mermaid-lightbox-header"><button class="btn-close"></button></div>';
+    f.card.parentElement.appendChild(overlay);
+    overlay.appendChild(f.card);
+    const context = f.dom.getInternalVMContext();
+    const sourcesStart = canvasSource.indexOf('const SPECIAL_TEMP_SOURCE_SET =');
+    vm.runInContext([
+      canvasSource.slice(sourcesStart, canvasSource.indexOf('\n', sourcesStart)),
+      extract(canvasSource, '__cloneCanvasProtocolJson'),
+      extract(canvasSource, '__normalizePositiveInt'),
+      storageSource
+    ].join('\n'), context);
+    let target;
+    const downloads = [];
+    f.window.__buildPermanentObjectJsonPayload = async value => {
+      target = value;
+      return { sectionType: 'permanent', descriptionMd: 'Copy description', tree: { id: 'sync-root', children: [
+        { id: 'sync-folder', title: 'Folder', dateAdded: 1735689600000, children: [
+          { id: 'sync-bookmark', title: 'One', url: 'https://one.example/', dateAdded: 1735776000000 }
+        ] }
+      ] } };
+    };
+    f.window.downloadSearchExportTextFile = async (content, name) => { downloads.push({ content, name }); return true; };
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    f.resolve();
+    await waitFrame();
+    f.card.querySelector('.canvas-info-export summary').click();
+    f.card.querySelector('.canvas-info-export button').click();
+    await waitFrame();
+    f.card.querySelector('.canvas-info-export summary').click();
+    f.card.querySelectorAll('.canvas-info-export-btn')[1].click();
+    await waitFrame();
+    const exported = JSON.parse(downloads[0].content);
+    assert.equal(target.type, 'permanent-copy');
+    assert.equal(target.copyId, 'copy-1');
+    assert.match(exported.descriptionMd, /Copy description/);
+    assert.match(exported.exportInfo, /来源：Bookmark Canvas/);
+    assert.equal(exported.items[0].children[0].url, 'https://one.example/');
+    assert.equal(exported.items[0].dateAdded, 1735689600000);
+    assert.equal(exported.items[0].children[0].dateAdded, 1735776000000);
+    assert.equal(exported.items[0].searchMeta.dateAdded, '2025-01-01T00:00:00.000Z');
+    assert.equal(exported.items[0].children[0].searchMeta.dateAdded, '2025-01-02T00:00:00.000Z');
+    assert.match(downloads[1].content, /2025-01-01T00:00:00\.000Z/);
+    assert.match(downloads[1].content, /2025-01-02T00:00:00\.000Z/);
+    cleanup();
+  } finally { f.dom.window.close(); }
+});
 
 test('five metric columns show creation, loading, and visit data for bookmarks and complete folders', async () => {
   const f = fixture();
@@ -156,6 +304,10 @@ test('time settings highlight dates without filtering the tree and use windowed 
   try {
     const now = Date.now();
     f.folder.children[0].dateAdded = now;
+    f.folder.searchMeta = { wakeCountRange: { start: 1, end: 2 } };
+    f.window.structuredClone = value => JSON.parse(JSON.stringify(value));
+    let exported;
+    f.window.downloadSearchExportTextFile = async content => { exported = JSON.parse(content); return true; };
     let windowBounds;
     const periodIndex = { urlMap: new f.window.Map() };
     f.window.HistoryStatsService.ensureMetrics = async options => { windowBounds = options.counted; return periodIndex; };
@@ -183,6 +335,13 @@ test('time settings highlight dates without filtering the tree and use windowed 
     await waitFrame();
     assert.ok(visits.classList.contains('is-count-match'));
     assert.equal(windowBounds.end - windowBounds.start, 7 * 86400000);
+    f.card.querySelector('.canvas-info-export summary').click();
+    f.card.querySelector('.canvas-info-export-btn').click();
+    await waitFrame();
+    assert.equal(exported.ranges.visitCountRange.start, windowBounds.start);
+    assert.equal(exported.ranges.visitCountRange.end, windowBounds.end);
+    assert.equal(exported.ranges.wakeCountRange, null);
+    assert.equal(exported.ranges.activeTimeRange, null);
     assert.ok(f.card.querySelector('[data-node-id="folder"]'));
     f.window.HistoryStatsService.ensureMetrics = async () => { throw new Error('visit-window-out-of-range'); };
     settings[2].querySelector('[data-preset="90"]').click();

@@ -12,9 +12,9 @@
 
 Organize bookmarks, notes and folders on a visual canvas. Search your bookmarks in grid or table view, and export selected results.
 
-See local bookmark visit counts, wakes and active time in the information view, bookmark or folder details, and search results. Filter each metric by its own date range. Open Settings → Records & Tracking to view live tracked tabs and rankings, export selected rankings, clear visit or time records independently.
+See local bookmark visit counts, wakes and active time in the information view, bookmark or folder details, and search results. Filter each metric by its own date range. Export an information-view tree as a JSON snapshot or CSV table. Open Settings → Records & Tracking to view live tracked tabs and rankings, export snapshots or create temporary cards, and clear visit or time records independently.
 
-Activity estimates are stored on this device. They are excluded from canvas backups and GitHub sync; selected statistics may be included in search and ranking exports. You can stop tracking at any time. Removing browser history or bookmarks does not automatically erase activity totals.
+Activity estimates are stored on this device. They are excluded from canvas backups and GitHub sync; selected statistics may be included in information-view, search and ranking exports. You can stop tracking at any time. Removing browser history or bookmarks does not automatically erase activity totals.
 
 Support: https://github.com/Browser-bookmark-hub/Bookmark-Canvas/issues
 
@@ -80,6 +80,9 @@ Homepage: https://github.com/Browser-bookmark-hub/Bookmark-Canvas
 
 | Source version | Date | Change | Status |
 | --- | --- | --- | --- |
+| 1.5.0 working tree | 2026-12-08 | Use gray for generated statistics notes in tracking and information-view exports; preserve other existing note colors in information-view snapshots | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Export information-view trees as JSON or CSV snapshots from the Fields controls; place CSV reading guidance before the column headers; simplify tracking exports | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Include all available search detail fields by default in rich JSON and Markdown list exports | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Dismiss canvas settings, backup, and GitHub configuration by clicking outside | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Remember the expanded sections in Records & Tracking across pages | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Fit narrow directory category panels beside the sidebar and dismiss popovers after navigation | Draft; no store submission |

@@ -23,7 +23,7 @@
             toast.hidden = false;
             if (typeof toast.showPopover === 'function') toast.showPopover();
             modalObserver.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['open'] });
-            const message = t('定期清理提醒已到期，可按需查看未收藏书签的追踪记录。', 'Your scheduled cleanup reminder is due. Review tracking records for unbookmarked URLs if needed.');
+            const message = t('定期清理提醒已到期，可按需查看废弃记录。', 'Your scheduled cleanup reminder is due. Review orphaned tracking records if needed.');
             if (typeof document.ariaNotify === 'function') document.ariaNotify(`${message} ${t('有可用操作。', 'Actions available.')}`);
             else announcement.textContent = `${message} ${t('有可用操作。', 'Actions available.')}`;
         }
@@ -68,7 +68,7 @@
         const title = document.createElement('strong');
         title.textContent = t('记录清理提醒', 'Tracking record reminder');
         const message = document.createElement('p');
-        message.textContent = t('可以查看并按需清理已不在书签中的追踪记录。未确认前，下次打开页面仍会提醒。', 'Review and optionally clear tracking records for unbookmarked URLs. This reminder returns until acknowledged.');
+        message.textContent = t('可以查看并按需清理废弃记录（已不在书签中的网址的追踪记录）。未确认前，下次打开页面仍会提醒。', 'Review and optionally clear orphaned records (tracking records for URLs no longer in bookmarks). This reminder returns until acknowledged.');
         const actions = document.createElement('div'); actions.className = 'maintenance-reminder-actions';
         const view = document.createElement('button'); view.type = 'button'; view.textContent = t('查看清理', 'Review cleanup');
         const acknowledge = document.createElement('button'); acknowledge.type = 'button'; acknowledge.textContent = t('我知道了', 'Got it');

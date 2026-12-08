@@ -543,6 +543,150 @@
             return { temporary, nodes: nodes || savedTreeIndex || new Map() };
         }
 
+        // Read the underlying section, not the rendered rows: collapsed or lazy
+        // branches are not necessarily present in the information-view DOM.
+        async function exportOverview(format) {
+            if (status !== 'ready' || windowStatus !== 'ready' || Object.values(metricUnavailable).some(Boolean)) {
+                throw new Error(isEn ? 'Statistics are loading or unavailable.' : '统计数据仍在加载或所选时间范围不可用。');
+            }
+            const temporary = card.classList.contains('temp-canvas-node');
+            let items, title, description = '';
+            if (temporary) {
+                const sectionId = card.dataset.sectionId || card.id;
+                const section = typeof getTempSection === 'function' ? getTempSection(sectionId) : null;
+                if (!section) throw new Error(isEn ? 'Section not found.' : '未找到当前栏目。');
+                items = structuredClone(section.items || []);
+                title = section.title || section.label || labels.tree;
+                description = section.descriptionMd || '';
+            } else {
+                if (typeof __buildPermanentObjectJsonPayload !== 'function' || typeof __parseMarkdownAuto !== 'function') {
+                    throw new Error(isEn ? 'Bookmark export is unavailable.' : '书签导出功能不可用。');
+                }
+                const copyId = card.dataset.permanentSectionCopyId || '';
+                const payload = await __buildPermanentObjectJsonPayload({ type: copyId ? 'permanent-copy' : 'permanent', copyId });
+                items = __parseMarkdownAuto(JSON.stringify(payload));
+                title = card.querySelector('.permanent-section-title')?.textContent?.trim() || labels.tree;
+                description = payload.descriptionMd || '';
+            }
+            if (!Array.isArray(items)) throw new Error(isEn ? 'Bookmark tree unavailable.' : '书签树不可用。');
+            const indexes = getIndexes();
+            const capturedAt = new Date().toISOString();
+            const ranges = JSON.parse(JSON.stringify(timeSettings));
+            const toMetricRange = setting => {
+                const bounds = timeRange(setting);
+                if (!bounds) return null;
+                const dayLabel = value => { const date = new Date(value); return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()); };
+                return { start: dayLabel(bounds.start), end: dayLabel(bounds.end) };
+            };
+            const metricRanges = {
+                visitCountRange: toMetricRange(timeSettings.counted),
+                wakeCountRange: toMetricRange(timeSettings.wakes),
+                activeTimeRange: toMetricRange(timeSettings.activeTime)
+            };
+            const structureGuide = isEn
+                ? 'Structure: items is the bookmark tree. Each item has a title, type and optional URL, tags, note and children; searchMeta contains that item’s statistics.'
+                : '结构：items 是书签树。每个节点的 title、type、url、tags、note、children 分别是名称、类型、网址、标签、备注和子项；searchMeta 是该节点的统计。';
+            const sourceLine = root.CanvasExportInfo.source(!isEn);
+            const csvRows = [];
+            let nextId = 0;
+            const visit = (list, parentId, path, depth) => list.map((item, index) => {
+                const id = String(++nextId);
+                const name = String(item.title || item.name || item.url || '');
+                const folder = !item.url && item.type !== 'bookmark';
+                const raw = indexes.nodes.get(String(item.id || '')) || item;
+                const stats = service.getBookmarkStatsFromIndex(raw, windowIndex || visitIndex);
+                const created = typeof getBookmarkItemCreationTime === 'function'
+                    ? getBookmarkItemCreationTime({ id: raw.id, source: temporary ? 'temporary' : 'permanent', rawItem: raw }) : null;
+                const snapshot = {
+                    dateAdded: Number(created?.timestamp || raw.dateAdded) || 0,
+                    lastVisitTime: Number(stats?.lastVisitTime) || 0,
+                    visitCount: Number(stats?.visitCount) || 0,
+                    wakeCount: Number(stats?.wakeCount) || 0,
+                    activeTimeMs: Number(stats?.activeTimeMs) || 0
+                };
+                const itemPath = [...path, name];
+                csvRows.push([id, parentId, index + 1, depth, folder ? 'folder' : 'bookmark', name, item.url || '', itemPath.join(' / '), item.note || '', JSON.stringify(item.tags || []), snapshot.dateAdded ? new Date(snapshot.dateAdded).toISOString() : '', snapshot.lastVisitTime ? new Date(snapshot.lastVisitTime).toISOString() : '', snapshot.visitCount, snapshot.wakeCount, snapshot.activeTimeMs, capturedAt, JSON.stringify(ranges)]);
+                const existingMeta = { ...item.searchMeta };
+                ['dateAdded', 'visitCountRange', 'wakeCountRange', 'activeTimeRange', 'ranges', 'capturedAt'].forEach(key => delete existingMeta[key]);
+                const { dateAdded, ...statistics } = snapshot;
+                const createdText = String(created?.text || '').trim();
+                return { ...item, ...(dateAdded ? { dateAdded } : {}), searchMeta: {
+                    ...existingMeta, ...statistics,
+                    ...(createdText ? { dateAdded: createdText } : {})
+                }, children: folder ? visit(item.children || [], id, itemPath, depth + 1) : [] };
+            });
+            const capturedItems = visit(items, '', [], 0);
+            const section = { title, tempKind: 'regular', source: 'information-overview', isSnapshot: true, descriptionMd: description, items: capturedItems };
+            const protocol = root.CanvasProtocolBridge?.buildTempSectionJsonProtocol?.(section);
+            const headers = isEn
+                ? ['Node ID','Parent ID','Order','Depth','Type','Title','URL','Path','Note','Tags','Created','Last visited','Visits','Wakes','Composite ms','Exported','Time ranges']
+                : ['节点ID','父节点ID','同级顺序','层级','类型','名称','网址','路径','备注','标签','创建时间','最近访问','访问次数','唤醒次数','综合毫秒','导出时间','统计时间范围'];
+            const csvCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+            const jsonGuide = [sourceLine, structureGuide,
+                ...root.CanvasExportInfo.metricGuide(!isEn, new Set(['visitCount', 'wakeCount', 'activeTime'])),
+                isEn ? 'Folder visit, wake and composite-time statistics aggregate unique descendant URLs. The metrics can use different periods. dateAdded is the creation time as a Unix timestamp in milliseconds; searchMeta.dateAdded is readable text. lastVisitTime is the latest visit in Unix milliseconds, or the latest among a folder’s descendants (0 means no record). Creation may have only date precision.' : '文件夹的访问次数、唤醒次数和综合时长汇总所有后代书签，同一网址只计算一次。各指标的统计范围可不同。dateAdded 是创建时间的 Unix 毫秒时间戳，searchMeta.dateAdded 是便于阅读的文字；lastVisitTime 是最近访问的 Unix 毫秒时间戳，文件夹取后代网址中最近一次，0 表示无记录。创建时间可能只有日期精度。',
+                isEn ? 'capturedAt is the UTC snapshot time. Statistics are local snapshots, may be affected by tracking pauses or clearing, and do not update automatically; bookmark JSON import does not retain extra analysis fields or restore the statistics ledger.' : 'capturedAt 是 UTC 快照时间。统计来自本机已有记录，会受追踪暂停或数据清理影响，不会自动更新；书签 JSON 导入不会保留用于分析的额外字段，也不会恢复统计账本。'
+            ].join('\n');
+            const content = format === 'json'
+                ? JSON.stringify(root.CanvasExportInfo.addToProtocol(protocol || { format: 'bookmark-canvas-section', schemaVersion: 2, sectionType: 'temporary', ...section }, { guide: jsonGuide, capturedAt, ranges: metricRanges }), null, 2)
+                : '\uFEFF' + [headers, ...csvRows].map(row => row.map(csvCell).join(',')).join('\r\n');
+            const filename = `bookmark-canvas-information-${Date.now()}.${format}`;
+            if (typeof root.downloadSearchExportTextFile !== 'function') throw new Error(isEn ? 'Download unavailable.' : '下载功能不可用。');
+            const ok = await root.downloadSearchExportTextFile(content, filename, format === 'json' ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8');
+            if (ok === false) throw new Error(isEn ? 'Export cancelled or failed.' : '导出已取消或失败。');
+        }
+
+        function createExportControl() {
+            const details = document.createElement('details');
+            details.className = 'canvas-info-export';
+            const summary = document.createElement('summary');
+            summary.textContent = isEn ? 'Export' : '导出';
+            details.appendChild(summary);
+            const panel = document.createElement('div');
+            panel.className = 'canvas-info-fields-panel canvas-info-export-panel';
+            for (const format of ['json', 'csv']) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'canvas-info-export-btn';
+                btn.textContent = isEn ? `Export ${format.toUpperCase()}` : `导出 ${format.toUpperCase()}`;
+                btn.addEventListener('click', async () => {
+                    btn.disabled = true;
+                    try {
+                        await exportOverview(format);
+                        details.open = false;
+                        summary.focus();
+                        root.showCanvasToastSafe?.(isEn ? 'Export started.' : '已开始导出。', 'success', 2400);
+                    } catch (error) {
+                        root.showCanvasToastSafe?.(error.message || (isEn ? 'Export failed.' : '导出失败。'), 'warning', 3000);
+                    } finally { btn.disabled = false; }
+                });
+                if (format === 'json') {
+                    const row = document.createElement('div');
+                    row.className = 'canvas-info-export-row';
+                    row.appendChild(btn);
+                    const help = root.CanvasExportInfo.createHelpButton(
+                        isEn ? 'JSON import information' : 'JSON 导入说明',
+                        isEn
+                        ? 'Bookmark JSON import restores the bookmark tree, tags and personal notes. Statistics, time ranges and export explanations are extra fields for analysis; import does not retain them or restore the original device’s statistics ledger.'
+                        : '书签 JSON 导入会恢复书签树、标签和个人备注。统计快照、时间范围和导出说明是供分析使用的额外字段，导入时不会保留；它们也不能恢复原设备的统计账本。',
+                        isEn ? 'Close' : '关闭'
+                    );
+                    help.classList.add('canvas-info-export-help');
+                    row.appendChild(help);
+                    panel.appendChild(row);
+                } else panel.appendChild(btn);
+            }
+            details.appendChild(panel);
+            details.addEventListener('keydown', event => {
+                if (event.key !== 'Escape' || !details.open) return;
+                details.open = false;
+                summary.focus();
+                event.preventDefault();
+                event.stopPropagation();
+            });
+            return details;
+        }
+
         function setupTopScroll(tree, header) {
             const body = tree.closest('.temp-node-body, .permanent-section-body');
             if (!body || tree.parentElement !== body || body.parentElement !== card || scrollControllers.has(body)) return;
@@ -562,7 +706,7 @@
             bar.appendChild(thumb);
             const controls = document.createElement('div');
             controls.className = 'canvas-info-control-row';
-            controls.append(header.querySelector('.canvas-info-settings'), header.querySelector('.canvas-info-fields'));
+            controls.append(header.querySelector('.canvas-info-settings'), header.querySelector('.canvas-info-fields'), header.querySelector('.canvas-info-export'));
             card.insertBefore(bar, body);
             card.insertBefore(controls, body);
             card.classList.add('canvas-info-external-controls');
@@ -839,7 +983,7 @@
                 panel.appendChild(label);
             });
             fields.appendChild(panel);
-            header.append(columns, createSettings(), fields);
+            header.append(columns, createSettings(), fields, createExportControl());
             tree.prepend(header);
             trees.add(tree);
             setupTopScroll(tree, header);

@@ -332,7 +332,10 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
             const previous = structuredClone(runtime);
             settle(runtime, now);
             runtime.seq++;
-            try { await checkpoint({ ...range, id: message.operationId, unbookmarked: !!message.unbookmarked, bookmarks: allUrls, validateReferences: () => referencesReady && !hasHolds() && referenceEvents === cleanupReferenceEvents }); }
+            const cleanupRange = message.unbookmarked ? 'unbookmarked' : range.clearAll ? 'all'
+                : ['1', '7', '30'].includes(message.cleanupRange) && range.endDayNum - range.startDayNum === Number(message.cleanupRange)
+                    ? message.cleanupRange : null;
+            try { await checkpoint({ ...range, cleanupRange, id: message.operationId, unbookmarked: !!message.unbookmarked, bookmarks: allUrls, validateReferences: () => referencesReady && !hasHolds() && referenceEvents === cleanupReferenceEvents }); }
             catch (error) { runtime = previous; throw error; }
             return { success: true, revision: metadata.revision };
         }
@@ -364,6 +367,7 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
         })) : undefined;
         return { success: true, records: rows, pending: projected.pending, revision: metadata?.revision || 0,
             settings, generation: metadata?.generation || 0, startedAt: metadata?.startedAt || 0, lastClearedAt: metadata?.lastClearedAt || 0,
+            lastClearedRange: metadata?.lastClearedRange || null,
             activeTabs: Object.values(runtime.tabs).filter(t => allowed.has(t.canonicalUrl)).length,
             activeSessions,
             overviewToken,
