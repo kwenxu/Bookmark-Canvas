@@ -16100,7 +16100,7 @@ function setupRealtimeMessageListener() {
         } else if (message.action === 'updateFaviconFromTab') {
             // 从打开的 tab 更新 favicon（静默）
             if (message.url && message.favIconUrl) {
-                handleIncomingTabFaviconUpdate(message.url, message.favIconUrl);
+                handleIncomingTabFaviconUpdate(message.url, message.favIconUrl, { observedAt: message.observedAt, sourceUrl: message.sourceUrl });
             }
         } else if (message.action === CANVAS_PAGE_FULLSCREEN_BRIDGE_ACTION) {
             tryHandleCanvasFullscreenBridgePayload(message);

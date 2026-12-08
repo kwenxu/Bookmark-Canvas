@@ -1089,6 +1089,7 @@ clearExtensionBadge();
 
 // Favicon broadcast (align with reference project)
 const processedFavicons = new Map();
+const faviconBookmarkOrigins = new Map();
 const FAVICON_UPDATE_COOLDOWN = 5000;
 
 async function blobToDataUrl(blob) {
@@ -1211,7 +1212,7 @@ async function fetchImageAsDataUrl(url, options = {}) {
   }, timeoutMs);
 
   try {
-    const res = await fetch(normalizedUrl, { signal: controller.signal });
+    const res = await fetch(normalizedUrl, { signal: controller.signal, cache: options.cacheMode === 'reload' ? 'reload' : 'default' });
     if (!res.ok) {
       const statusCode = Number(res.status) || 0;
       const resultClass = classifyResultByStatus(statusCode);
@@ -1246,7 +1247,7 @@ async function fetchImageAsDataUrl(url, options = {}) {
       });
     }
 
-    const blob = await res.blob();
+    let blob = await res.blob();
     if (!blob || blob.size <= 0 || blob.size > maxBytes) {
       return wrap('', {
         attempted: true,
@@ -1267,6 +1268,10 @@ async function fetchImageAsDataUrl(url, options = {}) {
         errorCode: 'dimension_too_small'
       });
     }
+
+    // Chromium's /_favicon/ response can omit Content-Type despite containing PNG bytes.
+    const nativeFaviconPrefix = browserAPI?.runtime?.getURL?.('/_favicon/') || '';
+    if (!blob.type && nativeFaviconPrefix && normalizedUrl.startsWith(nativeFaviconPrefix)) blob = blob.slice(0, blob.size, 'image/png');
 
     const dataUrl = await blobToDataUrl(blob);
     if (!dataUrl || !dataUrl.startsWith('data:image/')) {
@@ -1304,28 +1309,38 @@ async function fetchImageAsDataUrl(url, options = {}) {
   }
 }
 
-if (browserAPI.tabs && browserAPI.tabs.onUpdated) {
-  browserAPI.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+async function handleTabFaviconUpdate(tabId, changeInfo, tab) {
     try {
-      if (!hasRunnableCanvasForegroundPort()) return;
-      if (!changeInfo?.favIconUrl || !tab?.url) return;
+      if (!tab?.url) return;
       if (!tab.url.startsWith('http://') && !tab.url.startsWith('https://')) return;
 
+      const origin = faviconBookmarkOrigins.get(tabId);
+      if (origin && (origin.completed || Date.now() > origin.expiresAt) && changeInfo?.url && changeInfo.url !== origin.lastUrl) faviconBookmarkOrigins.delete(tabId);
+      else if (origin && changeInfo?.url) origin.lastUrl = changeInfo.url;
+      if (origin && changeInfo?.status === 'complete') { origin.lastUrl = tab.url; origin.completed = true; }
+
+      if (changeInfo?.status === 'loading') processedFavicons.delete(tabId);
+      if (!hasRunnableCanvasForegroundPort()) return;
+      const iconUrl = changeInfo?.favIconUrl || (changeInfo?.status === 'complete' ? tab.favIconUrl : '');
+      if (!iconUrl) return;
+
       const now = Date.now();
-      const last = processedFavicons.get(tab.url);
-      if (last && (now - last) < FAVICON_UPDATE_COOLDOWN) return;
-      processedFavicons.set(tab.url, now);
+      const last = processedFavicons.get(tabId);
+      if (last && last.pageUrl === tab.url && last.iconUrl === iconUrl && (now - last.timestamp) < FAVICON_UPDATE_COOLDOWN) return;
+      const request = { pageUrl: tab.url, iconUrl, timestamp: now };
+      processedFavicons.set(tabId, request);
 
       if (processedFavicons.size > 1000) {
         const entries = Array.from(processedFavicons.entries());
-        entries.sort((a, b) => a[1] - b[1]);
-        entries.slice(0, 500).forEach(([url]) => processedFavicons.delete(url));
+        entries.sort((a, b) => a[1].timestamp - b[1].timestamp);
+        entries.slice(0, 500).forEach(([id]) => processedFavicons.delete(id));
       }
 
       const fetchOptions = {
         minDimensionPx: 16,
         maxBytes: 512 * 1024,
         timeoutMs: 4000,
+        cacheMode: 'reload',
         includeMeta: true
       };
       const isFetchSuccess = (result) => {
@@ -1335,9 +1350,9 @@ if (browserAPI.tabs && browserAPI.tabs.onUpdated) {
         return resultClass === 'success' && dataUrl.startsWith('data:image/');
       };
 
-      let faviconFetchResult = await fetchImageAsDataUrl(tab.favIconUrl, fetchOptions);
+      let faviconFetchResult = await fetchImageAsDataUrl(iconUrl, fetchOptions);
       if (!isFetchSuccess(faviconFetchResult)) {
-        const fallbackPath = `/_favicon?pageUrl=${encodeURIComponent(tab.url)}&size=32`;
+        const fallbackPath = `/_favicon/?pageUrl=${encodeURIComponent(tab.url)}&size=32`;
         const fallbackUrl = browserAPI?.runtime?.getURL
           ? browserAPI.runtime.getURL(fallbackPath)
           : fallbackPath;
@@ -1345,17 +1360,23 @@ if (browserAPI.tabs && browserAPI.tabs.onUpdated) {
       }
 
       const shouldSendUpdate = isFetchSuccess(faviconFetchResult);
-      if (shouldSendUpdate) {
+      if (shouldSendUpdate && processedFavicons.get(tabId) === request) {
         try {
           browserAPI.runtime.sendMessage({
             action: 'updateFaviconFromTab',
             url: tab.url,
-            favIconUrl: faviconFetchResult.dataUrl
+            favIconUrl: faviconFetchResult.dataUrl,
+            observedAt: request.timestamp,
+            sourceUrl: faviconBookmarkOrigins.get(tabId) === origin ? origin?.url || '' : ''
           }).catch(() => {});
         } catch (_) {}
       }
     } catch (_) {}
-  });
+}
+
+if (browserAPI.tabs && browserAPI.tabs.onUpdated) {
+  browserAPI.tabs.onUpdated.addListener(handleTabFaviconUpdate);
+  browserAPI.tabs.onRemoved?.addListener(tabId => { faviconBookmarkOrigins.delete(tabId); processedFavicons.delete(tabId); });
 }
 
 function openCanvasViewFromCommand() {
@@ -1464,6 +1485,7 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
           minDimensionPx: Number(message.minDimensionPx) || 1,
           maxBytes: Number(message.maxBytes) || (512 * 1024),
           timeoutMs: Number(message.timeoutMs) || 4000,
+          cacheMode: message.cacheMode === 'reload' ? 'reload' : 'default',
           includeMeta
         });
         const dataUrl = includeMeta
@@ -1531,6 +1553,19 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === 'extensionBookmarkOpen') {
+    if (sender.id === browserAPI.runtime.id && Number.isInteger(message.tabId) && /^https?:\/\//i.test(message.url || '')) {
+      const tabId = message.tabId;
+      const origin = { url: message.url, lastUrl: message.url, expiresAt: Date.now() + 15000 };
+      faviconBookmarkOrigins.set(tabId, origin);
+      if (faviconBookmarkOrigins.size > 1000) faviconBookmarkOrigins.delete(faviconBookmarkOrigins.keys().next().value);
+      browserAPI.tabs.get(tabId).then(tab => {
+        if (faviconBookmarkOrigins.get(tabId) === origin && tab?.favIconUrl) {
+          origin.lastUrl = tab.url || origin.lastUrl; origin.completed = tab.status === 'complete';
+          processedFavicons.delete(tabId);
+          handleTabFaviconUpdate(tabId, { favIconUrl: tab.favIconUrl }, tab);
+        }
+      }).catch(() => {});
+    }
     sendResponse({ success: true });
     return;
   }

@@ -143,10 +143,12 @@ function createMockIndexedDB({ favicons = {}, failures = {} } = {}) {
               queueMicrotask(() => {
                 req.result = map.get(key);
                 if (typeof req.onsuccess === 'function') req.onsuccess({ target: req });
+                if (!tx.__hasWrite && typeof tx.oncomplete === 'function') tx.oncomplete();
               });
               return req;
             },
             put: (record) => {
+              tx.__hasWrite = true;
               const req = { result: record && record.domain, onsuccess: null, onerror: null };
               if (record && record.domain) {
                 map.set(record.domain, { ...record });
@@ -1531,7 +1533,7 @@ test('window_marker syncs incoming updateFaviconFromTab messages and backfills l
 
   // Live tab.favIconUrl was converted and backfilled into BookmarkFaviconCache and applied to DOM
   const liveImg = h.document.querySelector('.tab-row[data-tab-id="31"] .cell-icon img');
-  assert.equal(liveImg.getAttribute('src'), backfillDataUrl);
+  assert.equal(liveImg.getAttribute('src'), 'https://live-site.example/custom-32.png', 'live browser icon stays visible while the shared cache is backfilled');
   assert.equal(h.idbStores.get('favicons').get('live-site.example').dataUrl, backfillDataUrl);
 
   // Incoming background broadcast updateFaviconFromTab updates matching DOM img & IndexedDB
@@ -1554,6 +1556,107 @@ test('window_marker syncs incoming updateFaviconFromTab messages and backfills l
   await flushMicrotasks(30);
   assert.equal(pushedImg.getAttribute('src'), h.fallbackIcon);
   assert.equal(h.FaviconCache.memoryCache.has('pushed-site.example'), false);
+});
+
+test('live tab favicons replace old cached icons and remain correct across refreshes', async () => {
+  const oldIcon = 'data:image/png;base64,b2xk';
+  const firstIcon = 'data:image/png;base64,b25l';
+  const secondIcon = 'data:image/png;base64,dHdv';
+  let fetches = 0;
+  const h = createWindowMarkerHarness({
+    initialFavicons: { 'live.example': oldIcon },
+    onSendMessage: async msg => {
+      if (msg.action === 'canvasFetchFaviconDataUrl' && msg.url === 'https://live.example/icon.png') {
+        return { success: true, dataUrl: ++fetches === 1 ? firstIcon : secondIcon };
+      }
+      return { success: false };
+    },
+    tabs: [
+      { id: 1, windowId: 100, index: 0, active: true, url: 'chrome-extension://ext123/history_html/window_marker.html?mode=workspace' },
+      { id: 2, windowId: 100, index: 1, active: false, url: 'https://live.example/page', favIconUrl: 'https://live.example/icon.png', title: 'Live' }
+    ]
+  });
+  await flushMicrotasks(80);
+  const img = h.document.querySelector('.tab-row[data-tab-id="2"] .cell-icon img');
+  assert.equal(img.getAttribute('src'), 'https://live.example/icon.png', 'browser tab icon takes precedence over an old cached image');
+  assert.equal(h.idbStores.get('favicons').get('live.example').dataUrl, firstIcon);
+  const updateImages = vm.runInContext('updateFaviconImages', h.context);
+  updateImages('https://live.example/page', oldIcon);
+  updateImages('https://live.example/page', firstIcon);
+  assert.equal(img.getAttribute('src'), 'https://live.example/icon.png', 'a later cached/provider result cannot overwrite the live tab icon');
+  await h.emitTabUpdated(2, { status: 'complete' });
+  await flushMicrotasks(50);
+  assert.equal(h.idbStores.get('favicons').get('live.example').dataUrl, secondIcon, 'refresh re-fetches even when the favicon URL is unchanged');
+  assert.equal(img.getAttribute('src'), 'https://live.example/icon.png');
+});
+
+test('favicon cache preserves browser priority against late providers and stale tab events', async () => {
+  const h = createWindowMarkerHarness({ tabs: [] });
+  await flushMicrotasks(40);
+  const cache = h.FaviconCache;
+  const browserIcon = 'data:image/png;base64,YnJvd3Nlcg==';
+  const oldLive = 'data:image/png;base64,b2xkbGl2ZQ==';
+  const latestLive = 'data:image/png;base64,bGF0ZXN0';
+  const external = 'data:image/png;base64,ZXh0ZXJuYWw=';
+  await cache.save('https://priority.example/page', external, { source: 'external' });
+  await cache.save('https://priority.example/page', browserIcon, { source: 'browser' });
+  assert.equal(await cache.save('https://priority.example/page', external, { source: 'external' }), browserIcon);
+  await cache.save('https://priority.example/page', latestLive, { source: 'live', observedAt: 200 });
+  assert.equal(await cache.save('https://priority.example/page', oldLive, { source: 'live', observedAt: 100 }), latestLive);
+  assert.equal(await cache.save('https://priority.example/page', external, { source: 'external' }), latestLive);
+  assert.equal(h.idbStores.get('favicons').get('priority.example').source, 'live');
+  assert.equal(await cache.save('https://priority.example/page', browserIcon, { source: 'browser', refreshOlderLive: true, observedAt: 150 }), latestLive, 'a browser check started before a tab update cannot replace it');
+  assert.equal(await cache.save('https://priority.example/page', browserIcon, { source: 'browser', refreshOlderLive: true, observedAt: 300 }), browserIcon, 'a fresh browser check updates an older live cache');
+});
+
+test('browser favicon is preferred but the browser default icon falls through to providers', async () => {
+  const h = createWindowMarkerHarness({ tabs: [] });
+  await flushMicrotasks(40);
+  const cache = h.FaviconCache;
+  const generic = 'data:image/png;base64,Z2VuZXJpYw==';
+  const native = 'data:image/png;base64,bmF0aXZl';
+  cache._tryLoadFavicon = async src => ({ dataUrl: src.includes('bcs-favicon-probe.invalid') ? generic : native });
+  assert.equal(await cache._loadBrowserCandidate('https://native.example/page'), native);
+  cache.browserDefaultPromises.clear();
+  cache._tryLoadFavicon = async () => ({ dataUrl: generic });
+  assert.equal(await cache._loadBrowserCandidate('https://missing.example/page'), null, 'browser generic icon must not suppress provider fallback');
+});
+
+test('a previously cached provider icon is refreshed from the browser on demand', async () => {
+  const external = 'data:image/png;base64,ZXh0ZXJuYWw=';
+  const native = 'data:image/png;base64,bmF0aXZl';
+  const h = createWindowMarkerHarness({ initialFavicons: { 'cached.example': external }, tabs: [] });
+  await flushMicrotasks(40);
+  await h.FaviconCache.get('https://cached.example/');
+  h.FaviconCache._loadBrowserCandidate = async () => native;
+  const getFavicon = vm.runInContext('getFaviconUrl', h.context);
+  assert.equal(getFavicon('https://cached.example/'), external, 'the existing icon remains visible while the browser is checked');
+  await flushMicrotasks(40);
+  assert.equal(h.idbStores.get('favicons').get('cached.example').dataUrl, native);
+  assert.equal(h.idbStores.get('favicons').get('cached.example').source, 'browser');
+});
+
+test('redirected bookmark icons follow the opened page without changing other bookmarks on the same host', async () => {
+  const h = createWindowMarkerHarness({ tabs: [] });
+  await flushMicrotasks(40);
+  const source = 'https://old.example/shop/one', unrelated = 'https://old.example/shop/two';
+  const oldIcon = 'data:image/png;base64,b2xk', newIcon = 'data:image/png;base64,bmV3';
+  await h.FaviconCache.save(source, oldIcon, { source: 'external' });
+  const first = h.document.createElement('img'), second = h.document.createElement('img');
+  first.dataset.bookmarkUrl = source; first.src = oldIcon;
+  second.dataset.bookmarkUrl = unrelated; second.src = oldIcon;
+  h.document.body.append(first, second);
+  const incoming = vm.runInContext('handleIncomingTabFaviconUpdate', h.context);
+  await incoming('https://new.example/shop/one', newIcon, { sourceUrl: source, observedAt: Date.now() });
+  assert.equal(first.src, newIcon, 'original bookmark receives the redirected page icon');
+  assert.equal(second.src, oldIcon, 'other URLs on the source domain remain unchanged');
+  const getIcon = vm.runInContext('getFaviconUrl', h.context);
+  assert.equal(getIcon(source), newIcon);
+  h.FaviconCache.redirectIconCache.clear();
+  await vm.runInContext('warmupFaviconCache', h.context)([source]);
+  assert.equal(getIcon(source), newIcon, 'redirect-specific icon persists after a reload');
+  vm.runInContext('updateFaviconImages', h.context)(unrelated, oldIcon);
+  assert.equal(first.src, newIcon, 'domain-wide updates do not overwrite the redirect-specific icon');
 });
 
 test('attachHyperlinkContextMenu capture click preserves blank, temporary, and permanent-copy hyperlink contexts', async () => {

@@ -60,7 +60,7 @@
     } catch (_) {}
   }
 
-  async function backfillLiveTabFavicon(tab, effectiveUrl) {
+  async function backfillLiveTabFavicon(tab, effectiveUrl, { force = false } = {}) {
     if (!tab || !effectiveUrl || typeof FaviconCache === 'undefined') return false;
     if (typeof FaviconCache.isInvalidUrl === 'function' && FaviconCache.isInvalidUrl(effectiveUrl)) {
       return false;
@@ -70,33 +70,42 @@
       return false;
     }
     const dedupeKey = `${tab.id != null ? tab.id : ''}|${effectiveUrl}|${liveFavIconUrl}`;
-    if (backfilledTabFaviconKeys.has(dedupeKey)) {
+    if (!force && backfilledTabFaviconKeys.has(dedupeKey)) {
       return false;
     }
     if (backfilledTabFaviconKeys.size >= 500) {
       backfilledTabFaviconKeys.clear();
     }
     backfilledTabFaviconKeys.add(dedupeKey);
+    const token = {};
+    const observedAt = Date.now();
+    let saved = false;
+    liveFaviconRequests.set(tab.id, token);
 
     try {
       if (isStoredDataUrl(liveFavIconUrl)) {
         if (typeof handleIncomingTabFaviconUpdate === 'function') {
-          return await handleIncomingTabFaviconUpdate(effectiveUrl, liveFavIconUrl);
+          saved = await handleIncomingTabFaviconUpdate(effectiveUrl, liveFavIconUrl, { observedAt });
+          return saved;
         }
         return false;
       }
-      if (/^https?:\/\//i.test(liveFavIconUrl) && typeof FaviconCache.get === 'function') {
-        const existing = await FaviconCache.get(effectiveUrl);
-        const needsBackfill = !existing || existing === 'failed' || existing === getOfficialFallbackIcon();
-        if (!needsBackfill) return false;
+      if (/^https?:\/\//i.test(liveFavIconUrl)) {
         if (typeof FaviconCache._fetchImageAsDataUrl === 'function') {
-          const result = await FaviconCache._fetchImageAsDataUrl(liveFavIconUrl, 16, { speedFirst: true });
+          const result = await FaviconCache._fetchImageAsDataUrl(liveFavIconUrl, 16, { forceNetwork: force });
+          if (liveFaviconRequests.get(tab.id) !== token) return false;
           if (result && isStoredDataUrl(result.dataUrl) && typeof handleIncomingTabFaviconUpdate === 'function') {
-            return await handleIncomingTabFaviconUpdate(effectiveUrl, result.dataUrl);
+            saved = await handleIncomingTabFaviconUpdate(effectiveUrl, result.dataUrl, { observedAt });
+            return saved;
           }
         }
       }
-    } catch (_) {}
+    } catch (_) {} finally {
+      if (liveFaviconRequests.get(tab.id) === token) {
+        liveFaviconRequests.delete(tab.id);
+        if (!saved) backfilledTabFaviconKeys.delete(dedupeKey);
+      }
+    }
     return false;
   }
 
@@ -110,22 +119,19 @@
       : '';
 
     const hasSharedCache = typeof FaviconCache !== 'undefined' && typeof getFaviconUrl === 'function';
+    if (usableLiveFavicon) {
+      if (hasSharedCache) backfillLiveTabFavicon(tab, effectiveUrl);
+      return usableLiveFavicon;
+    }
     if (hasSharedCache && !FaviconCache.isInvalidUrl(effectiveUrl)) {
       const resolved = getFaviconUrl(effectiveUrl);
       if (resolved && resolved !== officialFallback && !failedIconSrcs.has(resolved)) {
         return resolved;
       }
-      if (usableLiveFavicon) {
-        backfillLiveTabFavicon(tab, effectiveUrl);
-        return usableLiveFavicon;
-      }
       return officialFallback;
     }
 
     // 本地/内网或 chrome:// 等特殊页面不走外网探测：优先标签页实时图标，其次浏览器原生 /_favicon/
-    if (usableLiveFavicon) {
-      return usableLiveFavicon;
-    }
     if (/^https?:\/\//i.test(effectiveUrl)) {
       const nativeUrl = buildBrowserFaviconUrl(effectiveUrl);
       if (nativeUrl && !failedIconSrcs.has(nativeUrl)) {
@@ -333,6 +339,7 @@
   let pendingRefreshQueued = false;
   const failedIconSrcs = new Set();
   const backfilledTabFaviconKeys = new Set();
+  const liveFaviconRequests = new Map();
   let dragSession = null; // 当前指针拖拽会话
   let isApplyingDropMove = false;
   let pendingRefreshAfterDrag = false;
@@ -1362,8 +1369,10 @@
   }
 
   // 5. 渲染标签页（包含 Chrome Tab Groups 的折叠显示）
-  function applyFaviconSrcIfNeeded(imgEl, nextSrc, effectiveUrl) {
+  function applyFaviconSrcIfNeeded(imgEl, nextSrc, effectiveUrl, isLive = false) {
     if (!imgEl) return;
+    if (isLive) imgEl.dataset.faviconLive = 'true';
+    else delete imgEl.dataset.faviconLive;
     const fallback = getOfficialFallbackIcon();
     const targetSrc = nextSrc || fallback;
     const prevUrl = (imgEl.dataset && imgEl.dataset.url) || imgEl.getAttribute('data-url') || '';
@@ -1381,7 +1390,7 @@
       imgEl.src = targetSrc;
     } else if (currentAttrSrc === fallback && targetSrc !== fallback) {
       imgEl.src = targetSrc;
-    } else if (isStoredDataUrl(targetSrc) && (!isStoredDataUrl(currentAttrSrc) || currentAttrSrc !== targetSrc)) {
+    } else if (currentAttrSrc !== targetSrc) {
       imgEl.src = targetSrc;
     }
     imgEl.style.display = '';
@@ -1604,7 +1613,7 @@
       if (imgEl) {
         imgEl.classList.add('marker-favicon-img');
         const resolvedSrc = resolveTabIconSrc(tab, effectiveUrl);
-        applyFaviconSrcIfNeeded(imgEl, resolvedSrc, effectiveUrl);
+        applyFaviconSrcIfNeeded(imgEl, resolvedSrc, effectiveUrl, !!tab.favIconUrl && resolvedSrc === tab.favIconUrl);
       }
 
       const titleEl = rowEl.querySelector('.cell-title');
@@ -1789,11 +1798,12 @@
       const effectiveUrl = getTabEffectiveUrl(tab);
       const domain = extractDisplayDomain(effectiveUrl);
       const resolvedSrc = resolveTabIconSrc(tab, effectiveUrl);
+      const liveIcon = !!tab.favIconUrl && resolvedSrc === tab.favIconUrl;
       const displayTitle = tab.title || effectiveUrl || 'Loading...';
       const preserveKey = `${tab.id}|${effectiveUrl}`;
       const iconCellHtml = preservedImgs.has(preserveKey)
-        ? `<span class="marker-img-slot" data-preserve-key="${escapeHTML(preserveKey)}" data-url="${escapeHTML(effectiveUrl)}" data-target-src="${escapeHTML(resolvedSrc)}"></span>`
-        : `<img class="marker-favicon-img" data-url="${escapeHTML(effectiveUrl)}" src="${escapeHTML(resolvedSrc)}" />`;
+        ? `<span class="marker-img-slot" data-preserve-key="${escapeHTML(preserveKey)}" data-url="${escapeHTML(effectiveUrl)}" data-target-src="${escapeHTML(resolvedSrc)}" data-favicon-live="${liveIcon}"></span>`
+        : `<img class="marker-favicon-img" data-url="${escapeHTML(effectiveUrl)}" data-favicon-live="${liveIcon}" src="${escapeHTML(resolvedSrc)}" />`;
 
       const { sourceLabel, sourceColor } = resolveTabSourceInfo(tab.id, lastTabSourceLabels);
       const sourceTd = showSource ? `
@@ -1857,16 +1867,18 @@
       const preserveKey = slotEl.getAttribute('data-preserve-key') || '';
       const targetUrl = slotEl.getAttribute('data-url') || '';
       const targetSrc = slotEl.getAttribute('data-target-src') || getOfficialFallbackIcon();
+      const liveIcon = slotEl.getAttribute('data-favicon-live') === 'true';
       const preservedImg = preservedImgs.get(preserveKey);
       if (preservedImg) {
         preservedImgs.delete(preserveKey);
         preservedImg.classList.add('marker-favicon-img');
-        applyFaviconSrcIfNeeded(preservedImg, targetSrc, targetUrl);
+        applyFaviconSrcIfNeeded(preservedImg, targetSrc, targetUrl, liveIcon);
         slotEl.replaceWith(preservedImg);
       } else {
         const imgEl = document.createElement('img');
         imgEl.className = 'marker-favicon-img';
         imgEl.dataset.url = targetUrl;
+        if (liveIcon) imgEl.dataset.faviconLive = 'true';
         imgEl.src = targetSrc;
         slotEl.replaceWith(imgEl);
       }
@@ -2268,7 +2280,8 @@
         }
         if (tab && isSelfMarkerTab(tab)) return;
         if (changeInfo && typeof changeInfo === 'object') {
-          if (changeInfo.favIconUrl && tab) {
+          if (changeInfo.url || changeInfo.status === 'loading') liveFaviconRequests.delete(tabId);
+          if ((changeInfo.favIconUrl || changeInfo.status === 'complete') && tab) {
             const effUrl = getTabEffectiveUrl(tab);
             const idx = currentWindowTabs.findIndex(t => t && t.id === tab.id);
             if (idx !== -1) {
@@ -2276,10 +2289,11 @@
             }
             const tabListEl = document.getElementById('tabList');
             const rowImg = tabListEl && tabListEl.querySelector(`.tab-row[data-tab-id="${tabId}"] .cell-icon img`);
+            if (effUrl && tab.favIconUrl) backfillLiveTabFavicon(tab, effUrl, { force: true });
             if (rowImg && effUrl) {
-              applyFaviconSrcIfNeeded(rowImg, resolveTabIconSrc(tab, effUrl), effUrl);
-            } else if (effUrl) {
-              backfillLiveTabFavicon(tab, effUrl);
+              const resolved = resolveTabIconSrc(tab, effUrl);
+              applyFaviconSrcIfNeeded(rowImg, resolved, effUrl, !!tab.favIconUrl && resolved === tab.favIconUrl);
+              if (changeInfo.status === 'complete' && rowImg.dataset.faviconLive === 'true') rowImg.src = resolved;
             }
           }
           const hasStructuralOrTextChange = (
@@ -2363,7 +2377,7 @@
         if (!message || !message.action) return;
         if (message.action === 'updateFaviconFromTab' && message.url && message.favIconUrl) {
           if (typeof handleIncomingTabFaviconUpdate === 'function') {
-            handleIncomingTabFaviconUpdate(message.url, message.favIconUrl);
+            handleIncomingTabFaviconUpdate(message.url, message.favIconUrl, { observedAt: message.observedAt, sourceUrl: message.sourceUrl });
           }
         } else if (message.action === 'clearFaviconCache' && message.url) {
           if (typeof FaviconCache !== 'undefined' && typeof FaviconCache.clear === 'function') {
@@ -2427,6 +2441,7 @@
       const fallback = getOfficialFallbackIcon();
       if (failedSrc && failedSrc !== fallback) {
         failedIconSrcs.add(failedSrc);
+        delete target.dataset.faviconLive;
         target.src = fallback;
       }
       target.style.display = '';

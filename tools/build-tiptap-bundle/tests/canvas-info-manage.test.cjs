@@ -162,6 +162,8 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
   ctx.globalThis = window;
   vm.runInContext(canonicalSrc, ctx);
   vm.runInContext(clientSrc, ctx);
+  vm.runInContext(fs.readFileSync(path.join(historyRoot, 'favicon_cache.js'), 'utf8'), ctx);
+  window.getFaviconUrl = () => 'data:image/svg+xml,%3Csvg/%3E';
   Object.defineProperty(window.navigator, 'locks', { value: createLockManager() });
   vm.runInContext(fs.readFileSync(path.join(historyRoot, 'maintenance_reminder_store.js'), 'utf8'), ctx);
   // Dynamic import() inside VM needs importModuleDynamically; pre-seed core module import via Function override if needed
@@ -231,6 +233,11 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     assert.ok(liveRow);
     assert.match(liveRow.textContent, /Alpha Repo/);
     assert.match(liveRow.textContent, /×2/);
+    const liveIcon = liveRow.querySelector('img.info-manage-favicon');
+    assert.ok(liveIcon, 'uncached tracking icons keep an image binding for asynchronous updates');
+    const resolvedIcon = 'data:image/png;base64,dGVzdA==';
+    vm.runInContext('FaviconCache.memoryCache.set("github.com", "data:image/png;base64,dGVzdA=="); updateFaviconImages("https://github.com/a", "data:image/png;base64,dGVzdA==")', ctx);
+    assert.equal(liveIcon.getAttribute('src'), resolvedIcon, 'asynchronously resolved icon reaches tracking UI');
     liveRow.click();
     assert.equal(activatedTabs[0].id, 77);
     assert.equal(sessionReads, 0, 'modern background does not read the compatibility journal');

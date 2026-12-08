@@ -141,7 +141,7 @@
             const targetUrl = url && /^https?:\/\//i.test(url) ? url : (url ? `https://${url}` : '');
             if (targetUrl && typeof root.getFaviconUrl === 'function') {
                 const src = root.getFaviconUrl(targetUrl);
-                if (src && !String(src).startsWith('data:image/svg+xml')) {
+                if (src) {
                     const img = node('img', '', null, 'search-result-favicon info-manage-favicon');
                     img.src = src;
                     img.dataset.bookmarkUrl = targetUrl;
@@ -155,7 +155,7 @@
         }
         if (url && typeof root.getFaviconUrl === 'function') {
             const src = root.getFaviconUrl(url);
-            if (src && !String(src).startsWith('data:image/svg+xml')) {
+            if (src) {
                 const img = node('img', '', null, 'search-result-favicon info-manage-favicon');
                 img.src = src;
                 img.dataset.bookmarkUrl = url;
