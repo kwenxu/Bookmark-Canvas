@@ -451,6 +451,7 @@ test('Settings modal pan rate UI applies on input, clamps to 10%..300%, and flus
   });
   const { window } = dom;
   const { document } = window;
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../../../Bookmark-Canvas-main/history_html/canvas_backdrop_dismiss.js'), 'utf8'), { window });
   const storage = new Map();
   let savedPayloads = [];
 
@@ -600,8 +601,14 @@ test('Settings modal pan rate UI applies on input, clamps to 10%..300%, and flus
   vertInput.dispatchEvent(new window.Event('input', { bubbles: true }));
   horizInput.value = '5';
   horizInput.dispatchEvent(new window.Event('change', { bubbles: true }));
-  ctx.api.closeCanvasOtherSettingsModal();
+  for (const type of ['pointerdown', 'pointerup']) {
+    const event = new window.MouseEvent(type, { bubbles: true, button: 0 });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    modal.dispatchEvent(event);
+  }
+  modal.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }));
 
+  assert.equal(modal.style.display, 'none', 'clicking the backdrop closes the settings');
   assert.equal(ctx.api.getCanvasWheelVerticalPanRate(), 0.25);
   assert.equal(ctx.api.getCanvasWheelHorizontalPanRate(), 0.1);
   assert.ok(savedPayloads.length >= 1);

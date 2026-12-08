@@ -19,6 +19,12 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     pretendToBeVisual: true
   });
   const { window } = dom;
+  const localValues = new Map();
+  Object.defineProperty(window, 'localStorage', { value: {
+    getItem: key => localValues.has(key) ? localValues.get(key) : null,
+    setItem: (key, value) => localValues.set(key, String(value)),
+    removeItem: key => localValues.delete(key)
+  } });
   // Polyfill <dialog>.showModal / close for JSDOM
   window.HTMLDialogElement.prototype.showModal ||= function () { this.open = true; this.setAttribute('open', ''); };
   window.HTMLDialogElement.prototype.close ||= function (val = '') {
@@ -178,8 +184,8 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     assert.ok(modal.open, 'modal opens');
 
     // Both sections default to collapsed, and the empty status bar stays hidden (no phantom bottom gap).
-    const rankingSectionInit = modal.querySelector('[data-section="ranking"]');
-    const maintenanceSectionInit = modal.querySelector('[data-section="maintenance"]');
+    let rankingSectionInit = modal.querySelector('[data-section="ranking"]');
+    let maintenanceSectionInit = modal.querySelector('[data-section="maintenance"]');
     assert.equal(rankingSectionInit.open, false, 'ranking starts collapsed by default');
     assert.equal(maintenanceSectionInit.open, false, 'maintenance starts collapsed by default');
     const statusBar = modal.querySelector('[data-role="info-manage-status"]');
@@ -208,6 +214,34 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     toggleAllBtn.click();
     assert.equal(rankingSectionInit.open, false);
     assert.equal(maintenanceSectionInit.open, false);
+
+    const foldKey = 'bcs_info_manage_section_open_v1';
+    rankingSectionInit.querySelector('summary').click();
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(foldKey)), { ranking: true, maintenance: false });
+    modal.close();
+    await window.CanvasInfoManage.open();
+    rankingSectionInit = modal.querySelector('[data-section="ranking"]');
+    maintenanceSectionInit = modal.querySelector('[data-section="maintenance"]');
+    assert.equal(rankingSectionInit.open, true, 'ranking is restored when reopening');
+    assert.equal(maintenanceSectionInit.open, false, 'sections are remembered independently');
+
+    window.localStorage.setItem(foldKey, JSON.stringify({ ranking: false, maintenance: true }));
+    window.dispatchEvent(new window.StorageEvent('storage', { key: foldKey, newValue: window.localStorage.getItem(foldKey) }));
+    assert.equal(rankingSectionInit.open, false, 'another window can collapse ranking');
+    assert.equal(maintenanceSectionInit.open, true, 'another window can expand maintenance');
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(foldKey)), { ranking: false, maintenance: true }, 'synchronization does not rewrite the saved state');
+    maintenanceSectionInit.querySelector('summary').click();
+    await new Promise(r => setTimeout(r, 20));
+    await window.CanvasInfoManage.open({ section: 'maintenance', target: 'unbookmarked' });
+    assert.equal(modal.querySelector('[data-section="maintenance"]').open, true, 'reminder still opens maintenance');
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(foldKey)), { ranking: false, maintenance: false }, 'reminder navigation does not change the saved preference');
+    await window.CanvasInfoManage.open();
+    rankingSectionInit = modal.querySelector('[data-section="ranking"]');
+    maintenanceSectionInit = modal.querySelector('[data-section="maintenance"]');
+    assert.equal(maintenanceSectionInit.open, false, 'normal reopening restores the preference after reminder navigation');
 
     // Maintenance cards use structured rows, clear buttons, and inline header help toggles (no dangling ? circles).
     assert.equal(modal.querySelector('.info-manage-help-btn'), null, 'legacy standalone ? button removed');

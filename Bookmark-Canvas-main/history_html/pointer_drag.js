@@ -24,6 +24,7 @@ let pointerDragState = {
     currentTarget: null,
     startX: 0,
     startY: 0,
+    pointerId: null,
     treeContainer: null,
     dragThreshold: 5, // 移动5px后才开始拖拽
     hasMoved: false,
@@ -208,9 +209,14 @@ function attachPointerDragEvents(treeContainer) {
 
     // 全局监听 pointermove 和 pointerup（只绑定一次）
     if (!pointerDragState.globalHandlersAttached) {
-        document.addEventListener('pointermove', handlePointerMove);
-        document.addEventListener('pointerup', handlePointerUp);
-        document.addEventListener('pointercancel', handlePointerCancel);
+        // Overlays isolate bubbling events; capture ensures an active drag still ends inside them.
+        document.addEventListener('pointermove', handlePointerMove, true);
+        document.addEventListener('pointerup', handlePointerUp, true);
+        document.addEventListener('pointercancel', handlePointerCancel, true);
+        window.addEventListener('blur', () => { if (pointerDragState.draggedElement) cleanupPointerDrag(); });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden' && pointerDragState.draggedElement) cleanupPointerDrag();
+        });
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && pointerDragState.isDragging) {
                 cleanupPointerDrag();
@@ -231,6 +237,7 @@ function handlePointerDown(e) {
     // 查找最近的 tree-item
     const treeItem = e.target.closest('.tree-item[data-node-id]');
     if (!treeItem) return;
+    if (pointerDragState.draggedElement && pointerDragState.pointerId !== e.pointerId) return;
 
     // 检查是否点击了toggle按钮
     if (e.target.closest('.tree-toggle')) return;
@@ -242,6 +249,7 @@ function handlePointerDown(e) {
     pointerDragState.draggedElement = treeItem;
     pointerDragState.startX = e.clientX;
     pointerDragState.startY = e.clientY;
+    pointerDragState.pointerId = e.pointerId;
     // 选择最近的可滚动树容器：永久（.permanent-section-body）或临时（.temp-node-body），最后再退化到 .bookmark-tree
     pointerDragState.treeContainer = treeItem.closest('.permanent-section-body') ||
         treeItem.closest('.temp-node-body') ||
@@ -254,7 +262,7 @@ function handlePointerDown(e) {
 }
 
 function handlePointerMove(e) {
-    if (!pointerDragState.draggedElement) return;
+    if (!pointerDragState.draggedElement || pointerDragState.pointerId !== e.pointerId) return;
 
     const deltaX = Math.abs(e.clientX - pointerDragState.startX);
     const deltaY = Math.abs(e.clientY - pointerDragState.startY);
@@ -369,6 +377,7 @@ function handlePointerMove(e) {
 }
 
 async function handlePointerUp(e) {
+    if (!pointerDragState.draggedElement || pointerDragState.pointerId !== e.pointerId) return;
     if (!pointerDragState.isDragging) {
         // 未开始拖拽，清理状态。浏览器会自动触发原生 click 事件。
         cleanupPointerDrag();
@@ -511,7 +520,14 @@ async function handlePointerUp(e) {
 }
 
 function handlePointerCancel(e) {
+    if (pointerDragState.draggedElement && pointerDragState.pointerId === e.pointerId) cleanupPointerDrag();
+}
+
+function cancelPointerDragWithin(container) {
+    if (!container || !pointerDragState.draggedElement) return false;
+    if (!container.contains(pointerDragState.draggedElement) && !container.contains(pointerDragState.dragOverlay)) return false;
     cleanupPointerDrag();
+    return true;
 }
 
 function startPointerDrag(e) {
@@ -822,6 +838,7 @@ function cleanupPointerDrag() {
     pointerDragState.dragOverlay = null;
     pointerDragState.currentTarget = null;
     pointerDragState.treeContainer = null;
+    pointerDragState.pointerId = null;
     pointerDragState.hasMoved = false;
 
     // 确保 CanvasState.dragState.wheelScrollEnabled 被还原，以防其处于 stuck 状态
@@ -876,5 +893,6 @@ function cleanupPointerDrag() {
 if (typeof window !== 'undefined') {
     window.attachPointerDragEvents = attachPointerDragEvents;
     window.pointerDragState = pointerDragState;
+    window.cancelPointerDragWithin = cancelPointerDragWithin;
     ;
 }

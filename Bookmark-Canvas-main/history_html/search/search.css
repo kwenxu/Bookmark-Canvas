@@ -1262,6 +1262,8 @@ body.header-dock-bottom .search-results-panel.view-table .search-panel-resize-ha
 /* 表格操作、计数、子域名、主域名列强制严格居中 */
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="actions"],
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="count"],
+.tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="wakeCount"],
+.tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="activeTime"],
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="subdomainCount"],
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="rootDomain"] {
     display: inline-flex !important;
@@ -5341,6 +5343,8 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
 .search-helper-recent-link,
 .search-helper-time-link,
 .search-helper-click-link,
+.search-helper-wake-link,
+.search-helper-duration-link,
 .search-helper-hot-link {
     display: inline-block;
     pointer-events: auto !important;
@@ -5356,6 +5360,8 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
 .search-helper-recent-link:hover,
 .search-helper-time-link:hover,
 .search-helper-click-link:hover,
+.search-helper-wake-link:hover,
+.search-helper-duration-link:hover,
 .search-helper-hot-link:hover {
     color: #1d4ed8 !important;
     text-decoration: underline !important;
@@ -5380,6 +5386,8 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
 [data-theme="dark"] .search-helper-recent-link,
 [data-theme="dark"] .search-helper-time-link,
 [data-theme="dark"] .search-helper-click-link,
+[data-theme="dark"] .search-helper-wake-link,
+[data-theme="dark"] .search-helper-duration-link,
 [data-theme="dark"] .search-helper-hot-link {
     color: #60a5fa !important;
 }
@@ -5391,6 +5399,8 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
 [data-theme="dark"] .search-helper-recent-link:hover,
 [data-theme="dark"] .search-helper-time-link:hover,
 [data-theme="dark"] .search-helper-click-link:hover,
+[data-theme="dark"] .search-helper-wake-link:hover,
+[data-theme="dark"] .search-helper-duration-link:hover,
 [data-theme="dark"] .search-helper-hot-link:hover {
     color: #93c5fd !important;
 }

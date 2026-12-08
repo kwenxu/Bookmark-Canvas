@@ -295,6 +295,84 @@ test('all five mini categories expose their candidates and supported actions', a
   } finally { f.close(); }
 });
 
+test('mini category popovers fit beside either sidebar in a narrow viewport', async () => {
+  const f = fixture();
+  try {
+    await frame();
+    Object.defineProperty(f.window, 'innerWidth', { value: 300, configurable: true });
+    const sidebar = f.window.document.getElementById('sidebar');
+    sidebar.classList.add('mini');
+    const folder = f.root.querySelector('.canvas-dir-folder[data-node-key="folder-temporary"]');
+    const summary = folder.querySelector(':scope > summary');
+    const originalRect = f.window.HTMLElement.prototype.getBoundingClientRect;
+    let right = false;
+    folder.getBoundingClientRect = () => ({ left: right ? 252 : 0, right: right ? 300 : 48, top: 100, height: 32 });
+    f.window.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains('sidebar-mini-actions-popover')) {
+        const width = Math.min(300, parseFloat(this.style.maxWidth) || 300);
+        return { width, height: 150 };
+      }
+      return originalRect.call(this);
+    };
+    for (right of [false, true]) {
+      sidebar.classList.toggle('position-right', right);
+      summary.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+      f.window.dispatchEvent(new f.window.Event('resize'));
+      const popover = f.window.document.querySelector('.sidebar-mini-actions-popover');
+      assert.equal(popover.style.maxWidth, '236px');
+      assert.equal(popover.style.left, right ? '8px' : '56px');
+    }
+    await Promise.resolve();
+  } finally { f.close(); }
+});
+
+test('clicking a mini directory item or anchor closes its hover popover after navigation', async () => {
+  const f = fixture();
+  try {
+    await frame();
+    const sidebar = f.window.document.getElementById('sidebar');
+    sidebar.classList.add('mini');
+    const calls = [];
+    f.window.CanvasModule.locateSection = id => calls.push(id);
+    const item = f.root.querySelector('.canvas-dir-pinned-item[data-pinned-key="temp-split-other-temp1"] .canvas-dir-item-btn');
+    item.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+    assert.ok(f.window.document.querySelector('.sidebar-mini-actions-popover'));
+    item.click();
+    assert.equal(f.window.document.querySelector('.sidebar-mini-actions-popover'), null);
+    assert.deepEqual(calls, ['temp1']);
+    await new Promise(resolve => setTimeout(resolve, 750));
+    item.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+    assert.equal(f.window.document.querySelector('.sidebar-mini-actions-popover'), null, 'remaining over the clicked item must not reopen the popover');
+    item.dispatchEvent(new f.window.MouseEvent('pointerout', { bubbles: true, relatedTarget: sidebar }));
+    item.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+    assert.ok(f.window.document.querySelector('.sidebar-mini-actions-popover'), 'leaving and returning reopens the popover');
+    item.click();
+
+    const panel = f.window.document.createElement('div');
+    panel.id = 'canvasHistoryPanel';
+    sidebar.appendChild(panel);
+    f.window.localStorage.setItem('canvasManualAnchorSlots', JSON.stringify([{ name: 'Saved', x: 0, y: 0, zoom: 1 }]));
+    f.window.CanvasModule.navigateToViewport = anchor => { calls.push(anchor.name); return true; };
+    f.window.CanvasSidebarDirectory.renderHistoryPanel();
+    await frame();
+    const row = panel.querySelector('.anchor-slot-row');
+    assert.ok(row);
+    row.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+    assert.equal(f.window.document.querySelector('.sidebar-mini-actions-popover'), null, 'a new target waits for the navigation delay');
+    await new Promise(resolve => setTimeout(resolve, 750));
+    assert.ok(f.window.document.querySelector('.sidebar-mini-actions-popover'));
+    row.click();
+    assert.equal(f.window.document.querySelector('.sidebar-mini-actions-popover'), null);
+    assert.deepEqual(calls, ['temp1', 'temp1', 'Saved']);
+    await frame();
+    const updatedRow = panel.querySelector('.anchor-slot-row');
+    updatedRow.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+    assert.equal(f.window.document.querySelector('.sidebar-mini-actions-popover'), null, 'a refreshed anchor row stays dismissed');
+    updatedRow.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    assert.ok(f.window.document.querySelector('.sidebar-mini-actions-popover'), 'keyboard actions can open immediately');
+  } finally { f.close(); }
+});
+
 test('candidate buttons use a floating tooltip outside the scroll container and clean it up', async () => {
   const f = fixture();
   try {

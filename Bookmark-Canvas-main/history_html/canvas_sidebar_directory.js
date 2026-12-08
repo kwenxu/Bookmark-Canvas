@@ -4468,6 +4468,7 @@
 
       const target = resolveNodeTarget(nodeKey);
       if (target) {
+        dismissMiniActionsAfterNavigation();
         if (switchFullscreenNodeByDirectoryTarget(target)) {
           return;
         }
@@ -4699,6 +4700,7 @@
   }
 
   function activateDirectoryTarget(nodeKey, target) {
+    dismissMiniActionsAfterNavigation();
     showDirectoryActivation(nodeKey, document.getElementById(ROOT_ID));
     if (switchFullscreenNodeByDirectoryTarget(target)) {
       return;
@@ -7758,6 +7760,7 @@
 
   function handleAnchorRowPointerDown(e) {
     if (e.button !== 0) return; // 仅限鼠标主键或单指触摸
+    if (anchorDragState.draggedRow) return;
     const row = e.currentTarget || (e.target && e.target.closest('.anchor-slot-row'));
     if (!row) return;
 
@@ -7786,6 +7789,7 @@
       hasMoved: false,
       startX: e.clientX,
       startY: e.clientY,
+      pointerId: e.pointerId,
       fromIndex: fromIndex,
       draggedRow: row,
       container: container,
@@ -7799,15 +7803,17 @@
     };
     lastAnchorPointerEvent = e;
 
-    document.addEventListener('pointermove', onAnchorPointerMove);
-    document.addEventListener('pointerup', onAnchorPointerUp);
-    document.addEventListener('pointercancel', onAnchorPointerCancel);
+    document.addEventListener('pointermove', onAnchorPointerMove, true);
+    document.addEventListener('pointerup', onAnchorPointerUp, true);
+    document.addEventListener('pointercancel', onAnchorPointerCancel, true);
     document.addEventListener('keydown', onAnchorKeyDown, true);
+    window.addEventListener('blur', onAnchorPointerCancel);
+    document.addEventListener('visibilitychange', onAnchorVisibilityChange);
     container.addEventListener('scroll', onContainerScrollDuringDrag, { passive: true });
   }
 
   function onAnchorPointerMove(e) {
-    if (!anchorDragState.draggedRow) return;
+    if (!anchorDragState.draggedRow || e.pointerId !== anchorDragState.pointerId) return;
     lastAnchorPointerEvent = e;
 
     const dx = e.clientX - anchorDragState.startX;
@@ -7976,7 +7982,7 @@
   }
 
   function onAnchorPointerUp(e) {
-    if (!anchorDragState.draggedRow) return;
+    if (!anchorDragState.draggedRow || e.pointerId !== anchorDragState.pointerId) return;
 
     const wasDragging = anchorDragState.isDragging;
     const fromIndex = anchorDragState.fromIndex;
@@ -8003,9 +8009,14 @@
     }
   }
 
-  function onAnchorPointerCancel() {
+  function onAnchorPointerCancel(e) {
+    if (e?.type === 'pointercancel' && e.pointerId !== anchorDragState.pointerId) return;
     cleanUpAnchorDrag();
     preventNextAnchorRowClick = false;
+  }
+
+  function onAnchorVisibilityChange() {
+    if (document.visibilityState === 'hidden') onAnchorPointerCancel();
   }
 
   function onAnchorKeyDown(e) {
@@ -8038,10 +8049,12 @@
       anchorDragState.draggedRow.classList.remove('is-dragging');
     }
 
-    document.removeEventListener('pointermove', onAnchorPointerMove);
-    document.removeEventListener('pointerup', onAnchorPointerUp);
-    document.removeEventListener('pointercancel', onAnchorPointerCancel);
+    document.removeEventListener('pointermove', onAnchorPointerMove, true);
+    document.removeEventListener('pointerup', onAnchorPointerUp, true);
+    document.removeEventListener('pointercancel', onAnchorPointerCancel, true);
     document.removeEventListener('keydown', onAnchorKeyDown, true);
+    window.removeEventListener('blur', onAnchorPointerCancel);
+    document.removeEventListener('visibilitychange', onAnchorVisibilityChange);
 
     if (anchorDragState.container) {
       anchorDragState.container.removeEventListener('scroll', onContainerScrollDuringDrag);
@@ -8414,6 +8427,7 @@
           return;
         }
         const index = parseInt(row.dataset.index, 10);
+        dismissMiniActionsAfterNavigation();
         locateAnchorByIndex(index);
       });
       row.addEventListener('pointerdown', handleAnchorRowPointerDown);
@@ -8463,6 +8477,12 @@
   let miniActionsPopover = null;
   let activeMiniActionsTrigger = null;
   let miniActionsHideTimer = null;
+  let navigationDismissedTrigger = null;
+  let navigationDismissedIdentity = null;
+  let navigationHoverBlockedUntil = 0;
+  let miniActionsReopenTimer = null;
+  let miniActionsPendingTrigger = null;
+  const MINI_NAVIGATION_HOVER_DELAY_MS = 700;
   let miniActionTooltipId = 0;
   let miniEntryTooltip = null;
   let wideActionTooltip = null;
@@ -8741,17 +8761,53 @@
     if (immediate) hideSidebarMiniTooltip(true);
   }
 
+  function dismissMiniActionsAfterNavigation() {
+    cancelPendingMiniActionsReopen();
+    if (activeMiniActionsTrigger) {
+      navigationDismissedTrigger = activeMiniActionsTrigger;
+      navigationDismissedIdentity = getMiniNavigationTriggerIdentity(activeMiniActionsTrigger);
+      navigationHoverBlockedUntil = Date.now() + MINI_NAVIGATION_HOVER_DELAY_MS;
+    }
+    hideSidebarMiniActionsPopover(true);
+  }
+
+  function getMiniNavigationTriggerIdentity(trigger) {
+    if (!trigger) return '';
+    if (trigger.classList.contains('anchor-slot-row')) return `anchor:${trigger.dataset.index}`;
+    const identity = getMiniActionsRestoreIdentity(trigger);
+    return identity ? `${identity.kind}:${identity.key}` : '';
+  }
+
+  function isDismissedMiniActionsTrigger(trigger) {
+    return !!(trigger && (trigger === navigationDismissedTrigger ||
+      (navigationDismissedIdentity && getMiniNavigationTriggerIdentity(trigger) === navigationDismissedIdentity)));
+  }
+
+  function cancelPendingMiniActionsReopen() {
+    if (miniActionsReopenTimer) clearTimeout(miniActionsReopenTimer);
+    miniActionsReopenTimer = null;
+    miniActionsPendingTrigger = null;
+  }
+
   function positionSidebarMiniActionsPopover(trigger) {
     if (!miniActionsPopover || !trigger || !trigger.isConnected) return;
     const rect = trigger.getBoundingClientRect();
     const sidebar = trigger.closest('.sidebar');
     const isRightSidebar = !!(sidebar && sidebar.classList.contains('position-right'));
-    const popoverRect = miniActionsPopover.getBoundingClientRect();
     const gap = 8;
-    const preferredLeft = isRightSidebar ? rect.left - popoverRect.width - gap : rect.right + gap;
-    const alternateLeft = isRightSidebar ? rect.right + gap : rect.left - popoverRect.width - gap;
-    const fitsPreferred = preferredLeft >= 8 && preferredLeft + popoverRect.width <= window.innerWidth - 8;
-    const leftCandidate = fitsPreferred ? preferredLeft : alternateLeft;
+    const margin = 8;
+    const leftSpace = Math.max(0, rect.left - gap - margin);
+    const rightSpace = Math.max(0, window.innerWidth - margin - rect.right - gap);
+    const preferredSpace = isRightSidebar ? leftSpace : rightSpace;
+    const alternateSpace = isRightSidebar ? rightSpace : leftSpace;
+    miniActionsPopover.style.maxWidth = '';
+    const naturalWidth = miniActionsPopover.getBoundingClientRect().width;
+    const usePreferred = preferredSpace >= naturalWidth || preferredSpace >= alternateSpace;
+    const placeLeft = usePreferred ? isRightSidebar : !isRightSidebar;
+    const availableWidth = placeLeft ? leftSpace : rightSpace;
+    miniActionsPopover.style.maxWidth = `${Math.max(0, availableWidth)}px`;
+    const popoverRect = miniActionsPopover.getBoundingClientRect();
+    const leftCandidate = placeLeft ? rect.left - popoverRect.width - gap : rect.right + gap;
     const left = Math.max(8, Math.min(window.innerWidth - popoverRect.width - 8, leftCandidate));
     const top = Math.max(8, Math.min(window.innerHeight - popoverRect.height - 8, rect.top + (rect.height - popoverRect.height) / 2));
     miniActionsPopover.style.left = `${Math.round(left)}px`;
@@ -8984,9 +9040,31 @@
         return;
       }
       const info = getMiniActionsTarget(event.target);
+      if (navigationDismissedTrigger && !isDismissedMiniActionsTrigger(info && info.trigger)) {
+        navigationDismissedTrigger = null;
+        navigationDismissedIdentity = null;
+      }
       if (info) {
         if (miniActionsHideTimer) clearTimeout(miniActionsHideTimer);
         miniActionsHideTimer = null;
+        if (isDismissedMiniActionsTrigger(info.trigger)) {
+          navigationDismissedTrigger = info.trigger;
+          return;
+        }
+        const delay = navigationHoverBlockedUntil - Date.now();
+        if (delay > 0) {
+          if (miniActionsPendingTrigger !== info.trigger) {
+            cancelPendingMiniActionsReopen();
+            miniActionsPendingTrigger = info.trigger;
+            miniActionsReopenTimer = setTimeout(() => {
+              miniActionsReopenTimer = null;
+              miniActionsPendingTrigger = null;
+              if (info.trigger.isConnected) showSidebarMiniActionsPopover(info);
+            }, delay);
+          }
+          return;
+        }
+        cancelPendingMiniActionsReopen();
         showSidebarMiniActionsPopover(info);
       } else if (activeMiniActionsTrigger) {
         scheduleHideSidebarMiniActionsPopover();
@@ -8995,6 +9073,12 @@
 
     document.addEventListener('pointerout', (event) => {
       const related = event.relatedTarget;
+      if (navigationDismissedTrigger && navigationDismissedTrigger.contains(event.target)
+          && (!related || !navigationDismissedTrigger.contains(related))) {
+        navigationDismissedTrigger = null;
+        navigationDismissedIdentity = null;
+      }
+      if (miniActionsPendingTrigger && (!related || !miniActionsPendingTrigger.contains(related))) cancelPendingMiniActionsReopen();
       if (!activeMiniActionsTrigger || !related) {
         scheduleHideSidebarMiniActionsPopover();
         return;
@@ -9012,7 +9096,10 @@
         return;
       }
       const info = getMiniActionsTarget(event.target);
-      if (info) showSidebarMiniActionsPopover(info);
+      if (info && !isDismissedMiniActionsTrigger(info.trigger)) {
+        cancelPendingMiniActionsReopen();
+        showSidebarMiniActionsPopover(info);
+      }
     }, true);
 
     document.addEventListener('focusout', (event) => {
@@ -9022,6 +9109,18 @@
     }, true);
 
     document.addEventListener('keydown', (event) => {
+      if (!miniActionsPopover && event.key === 'ArrowDown') {
+        const info = getMiniActionsTarget(event.target);
+        if (info) {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelPendingMiniActionsReopen();
+          showSidebarMiniActionsPopover(info);
+          const firstAction = miniActionsPopover && miniActionsPopover.querySelector('button:not(:disabled)');
+          if (firstAction) firstAction.focus();
+        }
+        return;
+      }
       if (!miniActionsPopover) return;
       if (event.key === 'Escape') {
         const focusTarget = activeMiniActionsTrigger && (activeMiniActionsTrigger.querySelector('.canvas-dir-item-btn, summary') || activeMiniActionsTrigger);
@@ -9302,6 +9401,10 @@
 
     sidebar.addEventListener('pointerover', (e) => {
       if (!sidebar.classList.contains('mini')) return;
+      if ((navigationDismissedTrigger && navigationDismissedTrigger.contains(e.target)) || Date.now() < navigationHoverBlockedUntil) {
+        hideSidebarMiniTooltip(true);
+        return;
+      }
       const info = resolveSidebarMiniTooltipInfo(e.target);
       if (!info) {
         hideSidebarMiniTooltip();

@@ -5582,6 +5582,13 @@ html.side-panel-mode .perf-tri-state button {
     padding-right: 8px;
 }
 
+.canvas-info-metrics-columns > .canvas-info-metric-visits,
+.canvas-info-metrics-columns > .canvas-info-metric-wakes,
+.canvas-info-metrics-columns > .canvas-info-metric-activeTime {
+    padding-inline: 4px;
+    text-align: center;
+}
+
 .canvas-info-lightbox-card.canvas-info-hide-created .canvas-info-metric-created,
 .canvas-info-lightbox-card.canvas-info-hide-visited .canvas-info-metric-visited,
 .canvas-info-lightbox-card.canvas-info-hide-visits .canvas-info-metric-visits {

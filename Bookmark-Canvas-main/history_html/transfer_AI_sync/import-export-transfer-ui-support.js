@@ -1619,6 +1619,7 @@ async function showBackupDialog() {
         const autoBackupPanel = document.getElementById('autoBackupPanel');
         const autoBackupIntervalWrap = document.getElementById('autoBackupIntervalWrap');
         let restoreInProgress = false;
+        window.bindCanvasBackdropDismiss?.(dialog, () => { if (!restoreInProgress) cleanup(); });
         const hideRestoreConfirmPanel = () => {
             if (restoreConfirmPanel) restoreConfirmPanel.style.display = 'none';
         };

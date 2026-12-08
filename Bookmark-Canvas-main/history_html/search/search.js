@@ -23637,6 +23637,7 @@ function applyTabulatorColumnOrder(cols, mode) {
         const trackingColumns = ['wakeCount', 'activeTime'].map(field => ({
             title: window.CanvasSearchFilters?.metricLabel?.(field === 'wakeCount' ? 'wakes' : 'activeTime') || (field === 'wakeCount' ? (isZh ? '唤醒次数' : 'Wakes') : (isZh ? '综合时长' : 'Composite time')),
             field, width: widths[field] || (field === 'wakeCount' ? 90 : 95), minWidth: 75, resizable: true,
+            hozAlign: 'center', headerHozAlign: 'center',
             headerSort: true, headerSortTristate: true, headerSortStartingDir: 'desc',
             sorter(a, b, aRow, bRow, column, dir) { if (!a !== !b) return !a ? (dir === 'asc' ? 1 : -1) : (dir === 'asc' ? -1 : 1); return a - b; },
             formatter: cell => field === 'wakeCount' ? String(Number(cell.getValue()) || 0) : formatCanvasTrackingTime(Number(cell.getValue()) || 0, true),

@@ -7,6 +7,7 @@ const loadCanvasRuntime = require('./helpers/load-canvas-runtime.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/bookmark_canvas_module.js'), 'utf8');
 const menuSource = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/bookmark_tree_context_menu.js'), 'utf8');
 const historySource = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/history.js'), 'utf8');
+const pointerSource = fs.readFileSync(path.join(__dirname, '../../../Bookmark-Canvas-main/history_html/pointer_drag.js'), 'utf8');
 function extract(name) {
   const start = source.indexOf(`function ${name}(`);
   const end = source.indexOf('\n}', start);
@@ -69,6 +70,51 @@ test('information view uses the Mermaid microcanvas and restores the original in
     assert.equal(card.parentElement, r.parent);
     assert.equal(card.nextElementSibling, next);
     assert.ok(!card.classList.contains('canvas-info-lightbox-card'));
+  } finally { r.close(); }
+});
+
+test('bookmarks stop dragging inside the overview and cannot leave a floating label after close', () => {
+  const r = fixture();
+  try {
+    r.run(pointerSource);
+    const card = r.document.getElementById('one');
+    const body = card.querySelector('.temp-node-body');
+    body.innerHTML = '<div class="bookmark-tree"><div class="tree-item" data-node-id="book" data-node-title="A bookmark" data-node-type="bookmark">Bookmark</div></div>';
+    const tree = body.querySelector('.bookmark-tree'), item = tree.querySelector('.tree-item');
+    r.document.elementFromPoint = () => item;
+    r.window.attachPointerDragEvents(tree);
+    r.run('openCanvasInfoOverview(document.getElementById("one"))');
+    const overlay = r.document.querySelector('.canvas-info-lightbox-overlay.active');
+    r.window.getOverlayContainer = () => overlay;
+    const pointer = (target, type, x, id = 1) => {
+      const event = new r.window.MouseEvent(type, { button: 0, clientX: x, clientY: 30, bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'pointerId', { value: id });
+      target.dispatchEvent(event);
+    };
+    pointer(item, 'pointerdown', 10);
+    pointer(item, 'pointermove', 40);
+    assert.equal(r.window.pointerDragState.isDragging, true);
+    assert.ok(overlay.querySelector('.pointer-drag-overlay'), 'drag label belongs to the information view');
+    pointer(item, 'pointerup', 40, 2);
+    assert.equal(r.window.pointerDragState.isDragging, true, 'another pointer cannot finish the drag');
+    pointer(item, 'pointerup', 40);
+    assert.equal(r.window.pointerDragState.isDragging, false, 'pointer release reaches the drag handler despite overlay event isolation');
+    assert.equal(r.document.querySelector('.pointer-drag-overlay'), null);
+
+    pointer(item, 'pointerdown', 10);
+    pointer(item, 'pointermove', 40);
+    assert.ok(overlay.querySelector('.pointer-drag-overlay'));
+    overlay.__closeLightbox();
+    assert.equal(r.window.pointerDragState.draggedElement, null);
+    assert.equal(r.document.querySelector('.pointer-drag-overlay'), null, 'closing cancels rather than moving the drag label to the canvas');
+    pointer(item, 'pointermove', 80);
+    assert.equal(r.document.querySelector('.pointer-drag-overlay'), null);
+    pointer(item, 'pointerdown', 10);
+    pointer(item, 'pointermove', 40);
+    assert.ok(r.document.querySelector('.pointer-drag-overlay'));
+    r.window.dispatchEvent(new r.window.Event('blur'));
+    assert.equal(r.window.pointerDragState.draggedElement, null, 'leaving the window cancels the drag');
+    assert.equal(r.document.querySelector('.pointer-drag-overlay'), null);
   } finally { r.close(); }
 });
 

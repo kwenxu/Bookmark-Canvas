@@ -651,7 +651,9 @@
                 root.removeEventListener('pointermove', moveDrag, true);
                 root.removeEventListener('pointerup', endDrag, true);
                 root.removeEventListener('pointercancel', endDrag, true);
+                root.removeEventListener('blur', cancelScrollDrag);
             };
+            const cancelScrollDrag = () => endDrag();
             const startDrag = event => {
                 if (event.button !== 0 || !metrics.travel) return;
                 const rect = bar.getBoundingClientRect();
@@ -663,6 +665,7 @@
                 root.addEventListener('pointermove', moveDrag, true);
                 root.addEventListener('pointerup', endDrag, true);
                 root.addEventListener('pointercancel', endDrag, true);
+                root.addEventListener('blur', cancelScrollDrag);
                 event.preventDefault();
                 event.stopPropagation();
             };
@@ -754,6 +757,7 @@
                         root.removeEventListener('pointerup', finish, true);
                         root.removeEventListener('pointercancel', cancel, true);
                         root.removeEventListener('keydown', onKey, true);
+                        root.removeEventListener('blur', cancel);
                         label.removeEventListener('lostpointercapture', cancel);
                         resizeCleanups.delete(cancel);
                         label.classList.remove('is-dragging');
@@ -775,6 +779,7 @@
                     root.addEventListener('pointerup', finish, true);
                     root.addEventListener('pointercancel', cancel, true);
                     root.addEventListener('keydown', onKey, true);
+                    root.addEventListener('blur', cancel);
                     label.addEventListener('lostpointercapture', cancel);
                     event.preventDefault();
                     event.stopPropagation();
@@ -800,9 +805,10 @@
                     const sheet = card.closest('.canvas-info-lightbox-sheet');
                     const scale = sheet && sheet.offsetWidth ? sheet.getBoundingClientRect().width / sheet.offsetWidth : 1;
                     const move = e => changeWidth(initial + (e.clientX - start) / (scale || 1));
-                    const up = () => { root.removeEventListener('pointermove', move, true); root.removeEventListener('pointerup', up, true); root.removeEventListener('pointercancel', up, true); resizeCleanups.delete(up); saveLayout(); };
+                    const up = () => { root.removeEventListener('pointermove', move, true); root.removeEventListener('pointerup', up, true); root.removeEventListener('pointercancel', up, true); root.removeEventListener('blur', up); resizeCleanups.delete(up); saveLayout(); };
                     resizeCleanups.add(up);
                     root.addEventListener('pointermove', move, true); root.addEventListener('pointerup', up, true); root.addEventListener('pointercancel', up, true);
+                    root.addEventListener('blur', up);
                     event.preventDefault(); event.stopPropagation();
                 });
                 resize.addEventListener('keydown', event => {

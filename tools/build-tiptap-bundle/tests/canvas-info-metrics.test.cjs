@@ -413,6 +413,14 @@ test('column drag and resize continue through the overview event boundary', () =
     f.window.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     visited.dispatchEvent(new f.window.MouseEvent('pointerup', { clientX: 500, bubbles: true }));
     assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '2');
+    tree.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 300, bubbles: true, cancelable: true }));
+    visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 500, bubbles: true }));
+    assert.ok(tree.classList.contains('is-dragging'));
+    f.window.dispatchEvent(new f.window.Event('blur'));
+    assert.equal(tree.classList.contains('is-dragging'), false, 'window blur cancels the unfinished column drag');
+    assert.equal(headers.querySelector('.canvas-info-column-drop-marker'), null);
+    visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 600, bubbles: true }));
+    assert.equal(tree.style.translate, '', 'later mouse movement cannot revive a canceled drag');
     const resize = tree.querySelector('.canvas-info-column-resize');
     resize.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 300, bubbles: true, cancelable: true }));
     visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 350, bubbles: true }));

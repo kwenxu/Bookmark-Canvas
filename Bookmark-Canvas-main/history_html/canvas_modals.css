@@ -7346,6 +7346,11 @@ html:lang(en) .sidebar:not(.mini) .sidebar-tab-btn .sidebar-tab-icon,
     box-shadow: 0 5px 18px rgba(0, 0, 0, 0.32);
     color: var(--text-primary);
     white-space: nowrap;
+    box-sizing: border-box;
+}
+
+.sidebar-mini-actions-popover.is-category-actions {
+    width: min(300px, calc(100vw - 16px));
 }
 
 .sidebar-mini-actions-title {
@@ -7378,7 +7383,7 @@ html:lang(en) .sidebar:not(.mini) .sidebar-tab-btn .sidebar-tab-icon,
 }
 
 .sidebar-mini-actions-popover.is-category-actions .sidebar-mini-actions-title-row {
-    width: min(340px, calc(100vw - 32px));
+    width: 100%;
     max-width: none;
     gap: 3px;
     justify-content: center;
@@ -7413,7 +7418,7 @@ html:lang(en) .sidebar:not(.mini) .sidebar-tab-btn .sidebar-tab-icon,
 }
 
 .sidebar-mini-overview-entries {
-    width: min(340px, calc(100vw - 32px));
+    width: 100%;
     max-height: min(320px, 40vh, calc(100vh - 100px));
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -7426,6 +7431,7 @@ html:lang(en) .sidebar:not(.mini) .sidebar-tab-btn .sidebar-tab-icon,
     align-items: center;
     gap: 2px;
     width: 100%;
+    box-sizing: border-box;
     min-height: 28px;
     padding: 3px 4px 3px 6px;
     border: 0;
@@ -7445,6 +7451,7 @@ html:lang(en) .sidebar:not(.mini) .sidebar-tab-btn .sidebar-tab-icon,
     background: transparent;
     color: inherit;
     font: inherit;
+    font-size: 12px;
     text-align: left;
     text-overflow: ellipsis;
     white-space: nowrap;

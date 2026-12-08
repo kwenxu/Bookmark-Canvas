@@ -21186,6 +21186,7 @@ function __openCanvasMermaidLightbox(wrapper, options = {}) {
 
     const closeLightbox = () => {
         cancelAllZoomAnimations();
+        if (isInfo && typeof window.cancelPointerDragWithin === 'function') window.cancelPointerDragWithin(overlay);
         overlay.classList.remove('active');
         try { if (typeof overlay.hidePopover === 'function' && overlay.matches(':popover-open')) overlay.hidePopover(); } catch (_) { }
         if (isInfo && typeof options.onClose === 'function') options.onClose(sheet, overlay);
@@ -46859,6 +46860,7 @@ function openCanvasInfoOverview(element) {
             }
         });
     } catch (error) {
+        if (state.overlay && typeof window.cancelPointerDragWithin === 'function') window.cancelPointerDragWithin(state.overlay);
         if (typeof state.cleanupResize === 'function') state.cleanupResize();
         if (typeof state.cleanupMetrics === 'function') state.cleanupMetrics();
         if (typeof state.cleanupPendingTree === 'function') state.cleanupPendingTree();
@@ -48863,6 +48865,7 @@ function openCanvasAppearanceSettingsModal() {
 function closeCanvasAppearanceSettingsModal() {
     const modal = document.getElementById('canvasAppearanceSettingsModal');
     if (modal) {
+        if (typeof modal._flushAppearanceSave === 'function') modal._flushAppearanceSave();
         if (typeof modal.__cleanup === 'function') modal.__cleanup();
         modal.style.display = 'none';
     }
@@ -49751,12 +49754,15 @@ function createCanvasAppearanceSettingsModal() {
 
     const closeBtn = modal.querySelector('#appearanceModalCloseBtn');
     if (closeBtn) closeBtn.addEventListener('click', closeCanvasAppearanceSettingsModal);
+    window.bindCanvasBackdropDismiss?.(modal, closeCanvasAppearanceSettingsModal);
     const scheduleAppearanceSave = (() => {
         let timer = null;
-        return () => {
+        const schedule = () => {
             if (timer) clearTimeout(timer);
-            timer = setTimeout(() => saveCanvasAppearanceSettings({ close: false }), 180);
+            timer = setTimeout(() => { timer = null; saveCanvasAppearanceSettings({ close: false }); }, 180);
         };
+        schedule.flush = () => { if (timer) { clearTimeout(timer); timer = null; saveCanvasAppearanceSettings({ close: false }); } };
+        return schedule;
     })();
 
     const tempRadios = modal.querySelectorAll('input[name="appearance-temp-size-mode"]');
@@ -49814,11 +49820,14 @@ function createCanvasAppearanceSettingsModal() {
 
     const scheduleOtherSave = (() => {
         let timer = null;
-        return () => {
+        const schedule = () => {
             if (timer) clearTimeout(timer);
-            timer = setTimeout(() => saveCanvasOtherSettings({ close: false, modal }), 180);
+            timer = setTimeout(() => { timer = null; saveCanvasOtherSettings({ close: false, modal }); }, 180);
         };
+        schedule.flush = () => { if (timer) { clearTimeout(timer); timer = null; saveCanvasOtherSettings({ close: false, modal }); } };
+        return schedule;
     })();
+    modal._flushAppearanceSave = () => { scheduleAppearanceSave.flush(); scheduleOtherSave.flush(); };
     const otherAutoLinkToggle = modal.querySelector('#otherAutoLinkSplit');
     const otherGridSnapToggle = modal.querySelector('#otherGridSnapEnabled');
     const otherGridSnapContinuousToggle = modal.querySelector('#otherGridSnapContinuous');
@@ -52332,6 +52341,7 @@ function createCanvasOtherSettingsModal() {
 
     const closeBtn = modal.querySelector('#otherModalCloseBtn');
     if (closeBtn) closeBtn.addEventListener('click', closeCanvasOtherSettingsModal);
+    window.bindCanvasBackdropDismiss?.(modal, closeCanvasOtherSettingsModal);
     const createDebouncedSaver = (delay) => {
         let timer = null;
         const schedule = () => {
@@ -53036,6 +53046,7 @@ function openCanvasPerfSettingsModal() {
 
 function closeCanvasPerfSettingsModal() {
     const modal = document.getElementById('canvasPerfSettingsModal');
+    if (modal && typeof modal._flushPerfSave === 'function') modal._flushPerfSave();
     if (modal) modal.style.display = 'none';
     if (perfSettingsUpdateTimer) {
         clearInterval(perfSettingsUpdateTimer);
@@ -53643,14 +53654,18 @@ function createCanvasPerfSettingsModal() {
     // Bind events programmatically
     const closeBtn = modal.querySelector('#perfModalCloseBtn');
     if (closeBtn) closeBtn.addEventListener('click', closeCanvasPerfSettingsModal);
+    window.bindCanvasBackdropDismiss?.(modal, closeCanvasPerfSettingsModal);
 
     const schedulePerfSave = (() => {
         let timer = null;
-        return () => {
+        const schedule = () => {
             if (timer) clearTimeout(timer);
-            timer = setTimeout(() => saveCanvasPerfSettings({ close: false }), 220);
+            timer = setTimeout(() => { timer = null; saveCanvasPerfSettings({ close: false }); }, 220);
         };
+        schedule.flush = () => { if (timer) { clearTimeout(timer); timer = null; saveCanvasPerfSettings({ close: false }); } };
+        return schedule;
     })();
+    modal._flushPerfSave = schedulePerfSave.flush;
 
     // 帮助按钮弹层逻辑
     const viewportLowDetailHelpBtn = modal.querySelector('#perfViewportLowDetailHelpBtn');

@@ -80,6 +80,11 @@ Homepage: https://github.com/Browser-bookmark-hub/Bookmark-Canvas
 
 | Source version | Date | Change | Status |
 | --- | --- | --- | --- |
+| 1.5.0 working tree | 2026-12-08 | Dismiss canvas settings, backup, and GitHub configuration by clicking outside | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Remember the expanded sections in Records & Tracking across pages | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Fit narrow directory category panels beside the sidebar and dismiss popovers after navigation | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Center visit counts, wake counts, and combined duration in the information view | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Fix lingering drag labels when exiting information view or switching windows during dragging | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Prefer browser favicons, refresh website management icons, and update icons in Records & Tracking | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Restore currently tracked bookmark details when a manually upgraded page is paired with an older background | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Show cleanup reminder dates without times and reduce repeated checks when returning to the canvas | Draft; no store submission |

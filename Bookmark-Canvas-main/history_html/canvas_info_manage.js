@@ -4,6 +4,7 @@
     const DAY_MS = 86400000;
     const EXPORT_LIMIT_KEY = 'bcs_info_manage_export_limit';
     const EXPORT_METRIC_NOTE_KEY = 'bcs_info_manage_export_metric_note';
+    const SECTION_OPEN_KEY = 'bcs_info_manage_section_open_v1';
     const ECO_REPO_URL = 'https://github.com/Browser-bookmark-hub/Bookmark-Record-Recommend';
 
     let dialog = null;
@@ -58,6 +59,20 @@
     const sectionOpen = { ranking: false, maintenance: false };
     let originOpen = false;
     let exportMenuTarget = null; // null | 'ranking' | 'live'
+
+    function readSectionOpen() {
+        try {
+            const value = JSON.parse(root.localStorage.getItem(SECTION_OPEN_KEY) || '{}');
+            return { ranking: value?.ranking === true, maintenance: value?.maintenance === true };
+        } catch (_) { return null; }
+    }
+
+    function saveSectionOpen(changes) {
+        try {
+            const saved = readSectionOpen() || { ranking: false, maintenance: false };
+            root.localStorage.setItem(SECTION_OPEN_KEY, JSON.stringify({ ...saved, ...changes }));
+        } catch (_) { }
+    }
 
     const rankingState = {
         metric: 'composite', // 'composite' | 'active' | 'wakes' | 'visits'
@@ -1882,7 +1897,10 @@
         for (const section of sections) {
             const id = section.dataset.section;
             section.addEventListener('toggle', () => {
+                if (!dialog.contains(section)) return;
+                const changed = sectionOpen[id] !== section.open;
                 sectionOpen[id] = section.open;
+                if (changed) saveSectionOpen({ [id]: section.open });
                 if (!section.open && id === 'ranking') { exportMenuTarget = null; renderExportPopover(); }
                 syncToggleAllBtnState();
             });
@@ -1892,9 +1910,10 @@
             const anyOpen = sections.some((sec) => sec.open);
             const targetOpen = !anyOpen;
             for (const sec of sections) {
-                sec.open = targetOpen;
                 sectionOpen[sec.dataset.section] = targetOpen;
+                sec.open = targetOpen;
             }
+            saveSectionOpen({ ranking: targetOpen, maintenance: targetOpen });
             if (!targetOpen) { exportMenuTarget = null; renderExportPopover(); }
             syncToggleAllBtnState();
         });
@@ -1933,6 +1952,7 @@
     }
 
     async function open(options = {}) {
+        Object.assign(sectionOpen, readSectionOpen() || {});
         if (options.section === 'maintenance') sectionOpen.maintenance = true;
         if (!dialog) {
             dialog = node('dialog', '', document.body, 'canvas-info-manage');
@@ -2002,6 +2022,16 @@
     });
 
     root.addEventListener('bcs:language-changed', languageChanged);
+    root.addEventListener('storage', event => {
+        if (event.key !== SECTION_OPEN_KEY && event.key !== null) return;
+        const saved = readSectionOpen();
+        if (!saved) return;
+        Object.assign(sectionOpen, saved);
+        if (!dialog?.open) return;
+        for (const section of dialog.querySelectorAll('details.info-manage-section')) {
+            section.open = sectionOpen[section.dataset.section];
+        }
+    });
     document.addEventListener('DOMContentLoaded', languageChanged);
     root.CanvasInfoManage = { open };
 })(window);

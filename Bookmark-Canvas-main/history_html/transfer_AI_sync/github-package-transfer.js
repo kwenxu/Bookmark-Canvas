@@ -1124,6 +1124,7 @@ ${isEn()
             let saveTimer = null;
             let lastSavedConfig = config;
             let saveSeq = 0;
+            let closing = false;
 
             const cleanup = (result) => {
                 if (saveTimer) {
@@ -1206,13 +1207,19 @@ ${isEn()
                 }, 450);
             };
 
-            const closeWithAutoSave = async () => {
+            const closeWithAutoSave = async (cancelAction = false) => {
+                if (closing) return;
+                closing = true;
                 if (saveTimer) {
                     clearTimeout(saveTimer);
                     saveTimer = null;
                 }
                 const saved = await runAutoSave({ quiet: true });
                 const finalConfig = saved || lastSavedConfig || collectDialogConfig(dialog);
+                if (cancelAction && options.requireRepo === true) {
+                    cleanup(null);
+                    return;
+                }
                 if (options.requireRepo === true) {
                     const error = validateConfig(finalConfig, { requireRepo: true });
                     if (error) {
@@ -1225,6 +1232,7 @@ ${isEn()
 
             const closeBtn = dialog.querySelector('#githubConfigClose');
             if (closeBtn) closeBtn.addEventListener('click', () => { void closeWithAutoSave(); });
+            global.bindCanvasBackdropDismiss?.(dialog, () => { void closeWithAutoSave(true); });
             dialog.addEventListener('keydown', (event) => {
                 if (event.key === 'Escape') {
                     event.preventDefault();
