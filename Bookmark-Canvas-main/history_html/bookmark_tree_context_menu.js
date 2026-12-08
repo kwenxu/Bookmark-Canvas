@@ -8937,6 +8937,23 @@ function getInfoNoteColorLabel(color, lang) {
 }
 
 // 渲染二级信息菜单
+function renderInfoTrackingRows(data, lang) {
+    const stats = data.historyStats || data.folderStats;
+    if (!stats) return '';
+    const folder = !!data.folderStats, zh = lang === 'zh_CN';
+    const row = (label, value) => `<div class="info-card-row info-stats-tracking-row"><span class="info-card-label">${escapeHtml(label)}</span><span class="info-card-value">${escapeHtml(value)}</span></div>`;
+    const wakes = Number(folder ? stats.totalWakes : stats.wakeCount) || 0;
+    const duration = Number(folder ? stats.totalActiveTimeMs : stats.activeTimeMs) || 0;
+    let html = row(folder ? (zh ? '累计唤醒' : 'TOTAL WAKES') : (zh ? '唤醒次数' : 'WAKES'), wakes ? String(wakes) : (zh ? '暂无唤醒记录' : 'No wakes recorded'));
+    html += row(folder ? (zh ? '累计时长' : 'TOTAL TIME') : (zh ? '活跃时长' : 'ACTIVE TIME'), duration ? window.HistoryStatsService.formatActiveTime(duration) : (zh ? '暂无追踪记录' : 'No tracking recorded'));
+    if (stats.lastActiveTime) html += row(zh ? '最近活跃' : 'LAST ACTIVE', new Date(stats.lastActiveTime).toLocaleString());
+    if (stats.topActiveBookmark) html += row(zh ? '最常停留' : 'MOST TIME', `${stats.topActiveBookmark.title} · ${window.HistoryStatsService.formatActiveTime(stats.topActiveBookmark.activeTimeMs)}`);
+    return html;
+}
+window.addEventListener('canvas-history-stats-updated', () => {
+    if (contextSubmenu?.classList.contains('is-info-submenu') && contextSubmenu.style.display !== 'none') contextSubmenu.__refreshInfoStats?.();
+});
+
 function renderInfoSubmenu(context) {
     if (!contextSubmenu) return;
 
@@ -9232,7 +9249,7 @@ function renderInfoSubmenu(context) {
                 ${pathHtml}
                 ${urlHtml}
                 ${timesHtml}
-                ${statsHtml}
+                ${statsHtml}${renderInfoTrackingRows(data, lang)}
                 ${renderInfoTagsHtml(data.tags)}
                 ${renderInfoNoteHtml(data.note, data.noteColor)}
             </div>
@@ -9445,13 +9462,19 @@ function renderInfoSubmenu(context) {
         textarea.addEventListener('pointerdown', armInfoNoteTextareaExternalCloseGuard);
     };
 
+    let statsRequest = 0;
     const updateStatsAsync = (statsPromise) => {
+        const sequence = ++statsRequest;
         if (!statsPromise || typeof statsPromise.then !== 'function') return;
         statsPromise.then((res) => {
-            if (!contextSubmenu || contextSubmenu.__activeInfoToken !== requestToken) return;
+            if (sequence !== statsRequest || !contextSubmenu || contextSubmenu.__activeInfoToken !== requestToken) return;
             if (!res) return;
-            const ph = contextSubmenu.querySelector('[data-role="info-stats-placeholder"]');
-            if (!ph) return;
+            let ph = contextSubmenu.querySelector('[data-role="info-stats-placeholder"]');
+            if (!ph) {
+                const rows = contextSubmenu.querySelectorAll('.info-stats-visits-row, .info-stats-last-time-row, .info-stats-top-bm-row, .info-stats-tracking-row');
+                if (!rows.length) return;
+                ph = document.createElement('div'); rows[0].before(ph); rows.forEach(row => row.remove());
+            }
 
             let renderedStatsHtml = '';
             if (res.historyStats) {
@@ -9496,6 +9519,7 @@ function renderInfoSubmenu(context) {
                 }
             }
 
+            renderedStatsHtml += renderInfoTrackingRows(res, lang);
             if (renderedStatsHtml) {
                 ph.outerHTML = renderedStatsHtml;
                 repositionSubmenu();
@@ -9503,7 +9527,7 @@ function renderInfoSubmenu(context) {
                 ph.remove();
             }
         }).catch(() => {
-            if (!contextSubmenu || contextSubmenu.__activeInfoToken !== requestToken) return;
+            if (sequence !== statsRequest || !contextSubmenu || contextSubmenu.__activeInfoToken !== requestToken) return;
             const ph = contextSubmenu.querySelector('[data-role="info-stats-placeholder"]');
             if (ph) ph.remove();
         });
@@ -9586,7 +9610,7 @@ function renderInfoSubmenu(context) {
         repositionSubmenu();
 
         if (cardData.statsPending) {
-            const statsPromise = (async () => {
+            const loadStats = async () => {
                 let historyStats = null;
                 let folderStats = null;
                 if (entry.item && entry.item.url && window.HistoryStatsService && typeof window.HistoryStatsService.getSingleUrlHistoryStats === 'function') {
@@ -9599,8 +9623,9 @@ function renderInfoSubmenu(context) {
                     } catch (_) {}
                 }
                 return { historyStats, folderStats };
-            })();
-            updateStatsAsync(statsPromise);
+            };
+            contextSubmenu.__refreshInfoStats = () => updateStatsAsync(loadStats());
+            contextSubmenu.__refreshInfoStats();
         }
     } else {
         if (!chrome || !chrome.bookmarks) {
@@ -9691,7 +9716,7 @@ function renderInfoSubmenu(context) {
             repositionSubmenu();
 
             if (cardData.statsPending) {
-                const statsPromise = (async () => {
+                const loadStats = async () => {
                     let historyStats = null;
                     let folderStats = null;
                     if (node.url && window.HistoryStatsService && typeof window.HistoryStatsService.getSingleUrlHistoryStats === 'function') {
@@ -9716,8 +9741,9 @@ function renderInfoSubmenu(context) {
                         } catch (_) {}
                     }
                     return { historyStats, folderStats };
-                })();
-                updateStatsAsync(statsPromise);
+                };
+                contextSubmenu.__refreshInfoStats = () => updateStatsAsync(loadStats());
+                contextSubmenu.__refreshInfoStats();
             }
         });
     }
@@ -13813,6 +13839,7 @@ async function openBookmark(url, context = null) {
 }
 
 async function reportExtensionBookmarkOpen({ tabId, url, title = '', bookmarkId = null, source = 'history_ui' } = {}) {
+    try { if (Number.isInteger(tabId) && url) await chrome.runtime.sendMessage({ action: 'bcs-time-tracking', command: 'attribute', tabId, url }); } catch (_) {}
     try {
         if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return;
         if (typeof tabId !== 'number') return;

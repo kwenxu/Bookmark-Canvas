@@ -51,7 +51,7 @@ function installInformationView() {
   runtime.run(`let canvasInfoOverviewState = null;
     function __wakeCanvasNodeFromLazyState() {}
     function restoreCanvasNodeLayout() {}
-    ${['__clearCanvasInfoOverview', '__attachCanvasInfoResize', '__handlePermanentSectionControlsClick', 'openCanvasInfoOverview'].map(extract).join('\n')}`);
+    ${['getResizeHandleStyle', '__finishCanvasInteractionBeforeInfoOverview', '__clearCanvasInfoOverview', '__attachCanvasInfoResize', '__handlePermanentSectionControlsClick', 'openCanvasInfoOverview'].map(extract).join('\n')}`);
 }
 
 test('temporary descriptions enter editing in the information sheet and save changes', () => {

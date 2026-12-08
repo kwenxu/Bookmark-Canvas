@@ -372,3 +372,28 @@ test('multi-letter permanent copies, pinned table cells, and on-demand rich JSON
     assert.deepEqual(Array.from(payload.searchMeta.locations), ['1 栏目一', '2 栏目二']);
   } finally { harness.close(); }
 });
+
+test('tracking fields share values across table MD/CSV, grid MD and rich JSON; native JSON stays clean', () => {
+  const h=createHarness();
+  try {
+    vm.runInContext(fs.readFileSync(path.join(historyRoot,'tracking/time_tracking_client.js'),'utf8'),h.context);
+    h.window.TimeTrackingClient=h.context.TimeTrackingClient;
+    const begin=searchSource.indexOf('function formatCanvasTrackingTime('),end=searchSource.indexOf('\n\n',begin);
+    vm.runInContext(searchSource.slice(begin,end),h.context);
+    const fields=new Set(['wakeCount','activeTime']);
+    h.context.getSearchExportGridMdFieldsSet=()=>fields;
+    const row={...h.row,wakeCount:7,activeTimeMs:7200000,activeTime:7200000};
+    h.context.canvasSearchTabulatorInstance.getColumns=()=>['title','wakeCount','activeTime'].map(field=>({getField:()=>field,getDefinition:()=>({title:field})}));
+    const snapshot={...h.context.getSearchExportSnapshot(),wakeCountRange:{start:1,end:2},activeTimeRange:{start:3,end:4},wakeCountLabel:'唤醒次数 · 近7天',activeTimeLabel:'活跃时长 · 近30天'};
+    const md=h.context.buildSearchTableMarkdown([row],true,{exportSnapshot:snapshot});
+    const csv=h.context.buildSearchTableCsv([row],true,{exportSnapshot:snapshot});
+    const grid=h.context.buildSearchGridMarkdownList([row],true,{exportSnapshot:snapshot});
+    assert.match(md,/7/);assert.match(md,/2小时\s*0秒/);assert.match(csv,/7,2小时\s*0秒/);
+    assert.match(grid,/唤醒次数 · 近7天: 7/);assert.match(grid,/活跃时长 · 近30天: 2小时\s*0秒/);
+    const rich={title:row.title,url:row.url};h.context.attachSearchMetaToJsonPayloadItem(rich,row,true,fields,snapshot);
+    assert.equal(rich.searchMeta.wakeCount,7);assert.equal(rich.searchMeta.activeTimeMs,7200000);
+    assert.deepEqual({...rich.searchMeta.wakeCountRange},{start:1,end:2});assert.deepEqual({...rich.searchMeta.activeTimeRange},{start:3,end:4});
+    const native={title:row.title,url:row.url};h.context.attachSearchMetaToJsonPayloadItem(native,row,false,fields,snapshot);
+    assert.equal(native.searchMeta,undefined);
+  } finally { h.close(); }
+});

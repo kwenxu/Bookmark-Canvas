@@ -1,0 +1,92 @@
+# Chrome Web Store Listing — Bookmark Canvas
+
+> 更新：2026-12-08。源码对应 manifest 1.5.0；文件已纳入 Git，以下内容为尚未提交到 Chrome Web Store 的草稿，不代表已发布。发布版本号、商店后台配置和截图另行确认。
+
+## Store Listing
+
+**Extension Name:** Bookmark Canvas
+
+**Short Description:** Bookmark Canvas: a bookmark manager with sandboxing, JSON Canvas, card-chain splits, and Git sync.
+
+**Detailed Description:**
+
+Organize bookmarks, notes and folders on a visual canvas. Search your bookmarks in grid or table view, and export selected results.
+
+See local bookmark visit counts, wakes and active time in the information view, bookmark or folder details, and search results. Filter each metric by its own date range. Open Settings → Records & Tracking to view live tracked tabs and rankings, export selected rankings, clear visit or time records independently.
+
+Activity estimates are stored on this device. They are excluded from canvas backups and GitHub sync; selected statistics may be included in search and ranking exports. You can stop tracking at any time. Removing browser history or bookmarks does not automatically erase activity totals.
+
+Support: https://github.com/Browser-bookmark-hub/Bookmark-Canvas/issues
+
+**Category:** Productivity  
+**Single Purpose:** Visually organize, search and understand saved bookmarks.  
+**Primary Language:** English; Simplified Chinese also supported.
+
+## Graphics & Assets
+
+| Asset | Status | File |
+| --- | --- | --- |
+| 128×128 store icon | Existing asset; verify with release package | `Bookmark-Canvas-main/icons/icon128.png` |
+| Store screenshots | Need updated screenshots for this feature | Browser QA screenshots are verification artifacts, not store artwork |
+| Promotional tiles | Not prepared in this implementation | — |
+
+## Permissions Justification
+
+| Permission | Type | Purpose |
+| --- | --- | --- |
+| sidePanel | permissions | Display the canvas in the browser side panel. |
+| bookmarks | permissions | Read and organize saved bookmarks and build the eligible tracking URL set. |
+| history | permissions | Compute and reconcile on-device visit statistics for saved bookmarks. |
+| storage | permissions | Store local settings, canvas documents and resumable session state. |
+| unlimitedStorage | permissions | Retain local canvas/index data without the ordinary extension storage quota. |
+| clipboardWrite | permissions | Copy selected bookmark or canvas content at the user's request. |
+| downloads | permissions | Save user-requested exports locally. |
+| tabs | permissions | Open/manage bookmark tabs and identify saved bookmark URLs for local time tracking. |
+| tabGroups | permissions | Organize bookmark tabs in browser tab groups. |
+| windows | permissions | Support bookmark window operations and determine focus for activity estimates. |
+| commands | permissions | Provide existing extension keyboard shortcuts. |
+| activeTab | permissions | Support existing user-invoked interactions with the active tab. |
+| favicon | permissions | Display bookmark favicons. |
+| idle | permissions | Distinguish active, idle and locked periods; lock stops accrual. |
+| alarms | permissions | New: low-frequency foreground checkpoints and coalesced reference rebuild/recovery. |
+| `<all_urls>` | host_permissions | Existing cross-site bookmark/favicon integration and direct user-configured GitHub requests. No new content script is introduced by time tracking. |
+
+## Privacy & Data Use
+
+No developer-operated data collection service is introduced. Bookmarks, notes, local visit history and bookmark activity are processed for bookmark management. Optional GitHub Push/Pull sends user-selected canvas content and authentication credentials directly to GitHub. The visit/time ledgers are excluded from those packages. Search exports can contain selected statistics and remain under the user's control.
+
+| Data type | Handling |
+| --- | --- |
+| Web history | Bookmark-only local analytics; no automatic transmission of the ledger |
+| User activity | Bookmark wake/duration estimates on-device; no keystroke, mouse-position or page-content capture by this tracker |
+| Authentication information | User-configured GitHub token, sent only to GitHub for direct requests |
+| User-provided content | Bookmark titles, URLs, notes and canvas content; local by default, optionally exported/synced by the user |
+| Other sensitive categories | No new collection added by this feature |
+
+Data is not sold, used for unrelated advertising, or used for creditworthiness/lending. Final store disclosure choices must match the whole release package and the current publisher configuration.
+
+## Privacy Policy
+
+Repository policy: [PRIVACY_POLICY.md](PRIVACY_POLICY.md). The release-package copy is `Bookmark-Canvas-main/PRIVACY_POLICY.md`; both are synchronized. Public store policy URL: retain and verify the existing publisher-configured URL before submission.
+
+## Distribution & Developer Info
+
+Visibility, regions, publisher name and public contact email: retain existing store settings; not inspected or changed by this task. Repository author in manifest: `kk1`.
+
+Support: https://github.com/Browser-bookmark-hub/Bookmark-Canvas/issues  
+Homepage: https://github.com/Browser-bookmark-hub/Bookmark-Canvas
+
+## Version History
+
+| Source version | Date | Change | Status |
+| --- | --- | --- | --- |
+| 1.5.0 working tree | 2026-12-08 | Configure or disable the cleanup reminder and display its start, last acknowledgement, and next date | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Add a six-month reminder to review unbookmarked tracking records, with direct access to manual cleanup | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Rename Records & Tracking; combine tracking controls and rankings; clarify visit and time cleanup and add state explanation | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Track permanent and temporary bookmarks together without exclusion rules; unify Records & Tracking into collapsible sections; promptly seed history for new bookmark URLs | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Preserve settings and exclusion edits across windows/sidebars, retain tracking when tabs move between windows, reduce repeated ranking refresh work | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Local time/wake tracking, shared information/search views, independent cleanup, alarms permission | Draft; no store submission |
+
+## Review Notes
+
+Time tracking uses the same URL across duplicate bookmarks, keeps daily detail for 95 local dates and rolls older detail into lifetime totals. Same-tab URL changes within the initial 15 seconds remain attributed to the bookmark, including back/forward. Only foreground tracking while the system is active uses the three-minute checkpoint alarm; crashes can lose uncommitted activity. Full physical browser sleep, forced termination and side-panel lifecycle testing remains a release validation item; see the implementation verification record.

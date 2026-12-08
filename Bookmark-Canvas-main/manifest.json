@@ -59,7 +59,8 @@
     "commands",
     "activeTab",
     "favicon",
-    "idle"
+    "idle",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>"

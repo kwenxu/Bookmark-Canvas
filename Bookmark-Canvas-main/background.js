@@ -1,3 +1,5 @@
+import './maintenance_reminder_bg.js';
+import './time_tracker_bg.js';
 // Minimal background for Bookmark Canvas extension (MV3)
 
 const browserAPI = (function () {
@@ -1437,6 +1439,8 @@ const sidePanelCanvasMessageHandlers = {
 };
 
 browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // These messages are handled asynchronously by their own listeners.
+  if (message?.action === 'bcs-time-tracking' || message?.action === 'bcs-maintenance-reminder') return;
   if (!message || typeof message !== 'object' || !message.action) {
     sendResponse({ success: false, error: 'Invalid message' });
     return;

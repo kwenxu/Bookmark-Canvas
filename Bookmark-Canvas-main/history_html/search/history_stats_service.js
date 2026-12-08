@@ -77,6 +77,7 @@
         idleUnloadTimer: null
     };
 
+    let manualResetFloor = 0;
     let saveDebounceTimer = null;
     let persistWriteChain = Promise.resolve();
     let statsBroadcastChannel = null;
@@ -91,7 +92,10 @@
                 if (!data || typeof data !== 'object') return;
                 if (data.senderId === INSTANCE_ID) return;
 
-                if (data.type === 'stats-snapshot-saved') {
+                if (data.type === 'time-tracking-updated') {
+                    root.TimeTrackingClient?.release();
+                    dispatchStatsUpdatedEvent();
+                } else if (data.type === 'stats-snapshot-saved') {
                     const savedAt = Math.max(0, Number(data.savedAt) || 0);
                     if (savedAt > (internalCache.lastKnownSavedAt || 0)) {
                         internalCache.staleByPeer = true;
@@ -131,7 +135,16 @@
         return null;
     }
 
-    function storageLocalGet(keys) {
+    async function storageLocalGet(keys) {
+        const needsResetBoundary = Array.isArray(keys) && keys.includes(STORAGE_KEY_PURGED_AT);
+        const values = await storageLocalGetRaw(needsResetBoundary ? [...keys, 'canvas_visit_manual_reset_at'] : keys);
+        if (needsResetBoundary) {
+            const meta = await root.SearchIndexDb?.getBookmarkVisitMeta?.();
+            values[STORAGE_KEY_PURGED_AT] = Math.max(Number(values[STORAGE_KEY_PURGED_AT]) || 0, meta?.manualResetAt || 0, Number(values.canvas_visit_manual_reset_at) || 0);
+        }
+        return values;
+    }
+    function storageLocalGetRaw(keys) {
         const api = getChromeApi('storage');
         if (!api?.storage?.local?.get) return Promise.resolve({});
         return new Promise((resolve) => {
@@ -253,66 +266,7 @@
      * 3. 剥离 utm_*、spm、from、ref、fbclid 等常见跟踪参数
      * 4. file:// 等特殊协议保留协议前缀
      */
-    function parseCanonicalUrl(rawUrl) {
-        if (!rawUrl || typeof rawUrl !== 'string') return null;
-        const trimmed = rawUrl.trim();
-        if (!trimmed) return null;
-
-        try {
-            const u = new URL(trimmed);
-            u.hash = '';
-
-            const hostnameLower = (u.hostname || '').toLowerCase();
-            const hostLower = (u.host || hostnameLower).toLowerCase();
-            const cleanHost = hostLower.startsWith('www.') ? hostLower.slice(4) : hostLower;
-            const domain = hostnameLower.startsWith('www.') ? hostnameLower.slice(4) : hostnameLower;
-
-            if (u.search && (u.search.includes('utm_') || u.search.includes('spm') || u.search.includes('fbclid') ||
-                u.search.includes('gclid') || u.search.includes('_ga') || u.search.includes('from=') || u.search.includes('ref=') || u.search.includes('feature='))) {
-                const isCodeRepoHost = cleanHost === 'github.com' || cleanHost.endsWith('.github.com') || cleanHost === 'gitlab.com' || cleanHost.endsWith('.gitlab.com');
-                const trackingParams = [
-                    'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
-                    'spm', 'from', 'feature', 'fbclid', 'gclid', '_ga'
-                ];
-                if (!isCodeRepoHost) {
-                    trackingParams.push('ref');
-                }
-                for (let i = 0; i < trackingParams.length; i++) {
-                    u.searchParams.delete(trackingParams[i]);
-                }
-            }
-
-            let path = u.pathname;
-            if (path.length > 1 && path.endsWith('/')) {
-                path = path.slice(0, -1);
-            } else if (path === '/') {
-                path = '';
-            }
-            const query = u.search ? u.search : '';
-
-            let canonicalUrl = '';
-            if (u.protocol === 'http:' || u.protocol === 'https:') {
-                canonicalUrl = cleanHost + path + query;
-            } else if (u.protocol === 'file:') {
-                canonicalUrl = 'file://' + path + query;
-            } else {
-                canonicalUrl = (u.protocol ? u.protocol.toLowerCase() + '//' : '') + cleanHost + path + query;
-            }
-
-            return { canonicalUrl, domain };
-        } catch (_) {
-            let clean = trimmed.replace(/#.*$/, '');
-            if (clean.length > 8 && clean.endsWith('/')) {
-                clean = clean.slice(0, -1);
-            }
-            const canonicalUrl = clean.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
-            let domain = '';
-            try {
-                domain = canonicalUrl.split('/')[0].split('?')[0].split(':')[0].toLowerCase();
-            } catch (_) {}
-            return { canonicalUrl, domain };
-        }
-    }
+    function parseCanonicalUrl(url) { return root.BookmarkCanonicalUrl.parseCanonicalUrl(url); }
 
     function normalizeHistoryUrl(rawUrl) {
         const parsed = parseCanonicalUrl(rawUrl);
@@ -484,7 +438,7 @@
                 });
             }
 
-            const children = curr.children || (curr.rawItem && curr.rawItem.children);
+            const children = curr.children || curr.items || (curr.rawItem && curr.rawItem.children);
             if (Array.isArray(children)) {
                 for (let i = children.length - 1; i >= 0; i--) {
                     stack.push(children[i]);
@@ -1575,6 +1529,7 @@
     }
 
     function commitReconciledState(state, nextSync) {
+        if ((state.lastPurgedAt || 0) < manualResetFloor) { internalCache.staleByPeer = true; return; }
         internalCache.archiveMap = state.archiveMap;
         internalCache.recentDayBuckets = state.recentDayBuckets;
         internalCache.variantsMap = state.variantsMap;
@@ -1632,6 +1587,10 @@
                 latestRaw = await window.SearchIndexDb.getBookmarkVisitStats();
             }
             if (!hasValidLedgerContainers(targetState)) {
+                return false;
+            }
+            if ((latestRaw?.meta?.manualResetAt || 0) > (targetState.lastPurgedAt || 0)) {
+                internalCache.staleByPeer = true;
                 return false;
             }
             const latestSavedAt = Math.max(0, Number(latestRaw?.meta?.savedAt) || 0);
@@ -2554,6 +2513,51 @@
         return changed;
     }
 
+    // All bookmark sources share a short, serialized seed queue.
+    const pendingSeedBookmarks = new Map();
+    let seedTimer = null, seedRunning = false;
+    function queueBookmarkSeeds(bookmarks) {
+        // Preserve lazy loading: a closed/unloaded statistics view does not scan history.
+        if (!(internalCache.urlMap instanceof Map) && !internalCache.loadingPromise) return;
+        for (const bookmark of bookmarks) {
+            const url = extractBookmarkRawUrl(bookmark);
+            const key = normalizeHistoryUrl(url);
+            if (!key || (internalCache.knownTargets?.has(key) && !internalCache.missingSinceMap?.has(key))) continue;
+            pendingSeedBookmarks.set(url, bookmark);
+        }
+        if (!pendingSeedBookmarks.size || seedRunning) return;
+        clearTimeout(seedTimer);
+        seedTimer = setTimeout(flushBookmarkSeeds, 220);
+    }
+    async function flushBookmarkSeeds() {
+        seedTimer = null;
+        if (seedRunning) return;
+        seedRunning = true;
+        try {
+            while (pendingSeedBookmarks.size) {
+                const batch = Array.from(pendingSeedBookmarks.values());
+                pendingSeedBookmarks.clear();
+                await seedNewBookmarks(batch);
+            }
+        } catch (error) { console.warn('[HistoryStatsService] Bookmark seed failed:', error); }
+        finally { seedRunning = false; }
+    }
+    const seedApi = root.chrome || root.browser;
+    seedApi?.bookmarks?.onCreated?.addListener((id, bookmark) => queueBookmarkSeeds([bookmark]));
+    seedApi?.bookmarks?.onChanged?.addListener((id, change) => {
+        if (change.url) queueBookmarkSeeds([{ id, url: change.url, title: change.title }]);
+    });
+    seedApi?.storage?.onChanged?.addListener((changes, area) => {
+        if (area !== 'local' || (!(internalCache.urlMap instanceof Map) && !internalCache.loadingPromise)) return;
+        for (const [key, change] of Object.entries(changes)) {
+            if (!key.startsWith('bcs:section:') || !change.newValue) continue;
+            try {
+                const section = typeof change.newValue === 'string' ? JSON.parse(change.newValue) : change.newValue;
+                queueBookmarkSeeds(extractLeafBookmarks(section));
+            } catch (error) { console.warn('[HistoryStatsService] Invalid section:', error); }
+        }
+    });
+
     /**
      * 兼容接口：仅在内存大库已就绪时安全补种真正未建档的新书签，避免对已知零访问书签反复扫描
      */
@@ -2587,6 +2591,8 @@
      * 释放内存引用（搜索面板关闭 10 分钟后 GC 彻底回收）
      */
     function releaseMemory() {
+        clearTimeout(seedTimer); seedTimer = null; pendingSeedBookmarks.clear();
+        root.TimeTrackingClient?.release();
         visitWindowCache.clear();
         visitWindowSource = null;
         if (internalCache.idleUnloadTimer) {
@@ -2653,7 +2659,7 @@
      */
     function getBookmarkStatsFromIndex(bookmark, index = null) {
         const map = (index && index.urlMap instanceof Map) ? index.urlMap : (index instanceof Map ? index : internalCache.urlMap);
-        if (!bookmark || !(map instanceof Map)) {
+        if (!bookmark) {
             return { visitCount: 0, lastVisitTime: 0 };
         }
 
@@ -2663,10 +2669,11 @@
         if (nodeType === 'folder' || !url) {
             const leaves = extractLeafBookmarks(bookmark.rawItem || bookmark);
             if (leaves.length > 0) {
-                const folderStats = computeFolderAggregatedStats(leaves, { urlMap: map });
+                const folderStats = computeFolderAggregatedStats(leaves, { urlMap: map, timeMap: index?.timeMap });
                 return {
                     visitCount: folderStats.totalVisits || 0,
                     lastVisitTime: folderStats.lastVisitTime || (folderStats.topBookmark ? folderStats.topBookmark.lastVisitTime : 0),
+                    wakeCount: folderStats.totalWakes, activeTimeMs: folderStats.totalActiveTimeMs, lastActiveTime: folderStats.lastActiveTime,
                     folderStats
                 };
             }
@@ -2674,11 +2681,9 @@
         }
 
         const canonicalUrl = normalizeHistoryUrl(url);
-        if (canonicalUrl && map.has(canonicalUrl)) {
-            return map.get(canonicalUrl);
-        }
+        return { visitCount: 0, lastVisitTime: 0, wakeCount: 0, activeTimeMs: 0, compositeMs: 0, pureActiveMs: 0, lastActiveTime: 0,
+            ...map?.get(canonicalUrl), ...(index?.timeMap || globalThis.TimeTrackingClient?.get())?.get(canonicalUrl) };
 
-        return { visitCount: 0, lastVisitTime: 0 };
     }
 
     /**
@@ -2690,10 +2695,8 @@
         }
 
         const map = (index && index.urlMap instanceof Map) ? index.urlMap : (index instanceof Map ? index : internalCache.urlMap);
-        if (!(map instanceof Map)) {
-            return { totalVisits: 0, lastVisitTime: 0, bookmarkCount: childBookmarks.length, topBookmark: null };
-        }
-
+        const timeMap = index?.timeMap || globalThis.TimeTrackingClient?.get();
+        let totalWakes = 0, totalActiveTimeMs = 0, lastActiveTime = 0, topActiveBookmark = null;
         let totalVisits = 0;
         let topBookmark = null;
         let maxVisits = 0;
@@ -2709,13 +2712,18 @@
             validBookmarkCount++;
 
             const canonicalUrl = normalizeHistoryUrl(rawUrl);
-            const stats = canonicalUrl ? map.get(canonicalUrl) : null;
+            const stats = canonicalUrl ? map?.get(canonicalUrl) : null;
             const visits = stats ? (stats.visitCount || 0) : 0;
             const time = stats ? (stats.lastVisitTime || 0) : 0;
 
             if (!canonicalUrl || !seenCanonical.has(canonicalUrl)) {
                 if (canonicalUrl) seenCanonical.add(canonicalUrl);
                 totalVisits += visits;
+                const tracked = timeMap?.get(canonicalUrl);
+                totalWakes += tracked?.wakeCount || 0;
+                totalActiveTimeMs += tracked?.activeTimeMs || 0;
+                lastActiveTime = Math.max(lastActiveTime, tracked?.lastActiveTime || 0);
+                if (tracked?.activeTimeMs > (topActiveBookmark?.activeTimeMs || 0)) topActiveBookmark = { title: extractBookmarkTitle(bm) || rawUrl, url: rawUrl, activeTimeMs: tracked.activeTimeMs };
             }
             if (time > maxLastVisit) maxLastVisit = time;
 
@@ -2732,7 +2740,7 @@
         }
 
         return {
-            totalVisits,
+            totalVisits, totalWakes, totalActiveTimeMs, lastActiveTime, topActiveBookmark,
             lastVisitTime: maxLastVisit,
             bookmarkCount: validBookmarkCount,
             topBookmark: maxVisits > 0 ? topBookmark : null
@@ -3126,7 +3134,44 @@
         } catch (error) { cache.delete(key); throw error; }
     }
 
+    async function ensureMetrics(options = {}) {
+        const [timeMap] = await Promise.all([root.TimeTrackingClient?.ensure(options), ensureMemoryLoaded({ awaitSync: true })]);
+        const meta = await root.SearchIndexDb?.getBookmarkVisitMeta?.();
+        manualResetFloor = Math.max(manualResetFloor, meta?.manualResetAt || 0);
+        if ((internalCache.lastPurgedAt || 0) < manualResetFloor) {
+            internalCache.staleByPeer = true;
+            await ensureMemoryLoaded({ awaitSync: true });
+        }
+        const visits = options.counted ? await ensureVisitWindow(options.counted) : { urlMap: internalCache.urlMap };
+        touchMemory();
+        return { ...visits, timeMap, visitVersion: internalCache.lastKnownSavedAt || 0 };
+    }
+    async function singleMetrics(url, title) {
+        const canonical = normalizeHistoryUrl(url);
+        const [visits, times] = await Promise.all([getSingleUrlHistoryStats(url, title), root.TimeTrackingClient?.loadSingle(canonical)]);
+        touchMemory();
+        return { ...visits, wakeCount: 0, activeTimeMs: 0, ...times?.get(canonical) };
+    }
+    async function folderMetrics(leaves) {
+        const [visits, timeMap] = await Promise.all([getFolderHistoryStats(leaves), root.TimeTrackingClient?.ensure()]);
+        return { ...visits, ...Object.fromEntries(Object.entries(computeFolderAggregatedStats(leaves, { urlMap: new Map(), timeMap })).filter(([key]) => ['totalWakes', 'totalActiveTimeMs', 'lastActiveTime', 'topActiveBookmark'].includes(key))) };
+    }
+    async function resetVisitStats() {
+        const result = await root.SearchIndexDb.resetBookmarkVisitStats();
+        if (!result) throw new Error('visit-reset-failed');
+        manualResetFloor = result;
+        if (saveDebounceTimer) { clearTimeout(saveDebounceTimer); saveDebounceTimer = null; }
+        internalCache.staleByPeer = true;
+        broadcastPeerNotice({ type: 'stats-snapshot-cleared' });
+        dispatchStatsUpdatedEvent();
+        await storageLocalSet({ canvas_visit_manual_reset_at: result });
+        return result;
+    }
     const HistoryStatsService = {
+        ensureMetrics, resetVisitStats,
+        getVisitRevision: () => internalCache.lastKnownSavedAt || 0,
+        formatActiveTime: (ms, compact) => root.TimeTrackingClient?.format(ms, compact) || '—',
+        getCachedMetrics: options => ({ ...(options?.counted ? getCachedVisitWindow(options.counted) : { urlMap: internalCache.urlMap }), timeMap: root.TimeTrackingClient?.get(options) }),
         ensureVisitWindow,
         getCachedVisitWindow,
         normalizeHistoryUrl,
@@ -3137,10 +3182,10 @@
         registerBookmarkProvider,
         seedNewBookmarks,
         ensureMemoryLoaded,
-        ensureHistoryStatsIndex: ensureMemoryLoaded,
+        ensureHistoryStatsIndex: ensureMetrics,
         getBookmarkStatsFromIndex,
-        getSingleUrlHistoryStats,
-        getFolderHistoryStats,
+        getSingleUrlHistoryStats: singleMetrics,
+        getFolderHistoryStats: folderMetrics,
         computeFolderAggregatedStats,
         getDomainStats,
         performIncrementalDeltaSync,

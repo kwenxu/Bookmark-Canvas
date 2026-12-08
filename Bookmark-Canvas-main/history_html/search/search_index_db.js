@@ -1,8 +1,6 @@
 (function () {
     'use strict';
 
-    const DB_NAME = 'bookmark_canvas_search';
-    const DB_VERSION = 2;
     const STORE_META = 'meta';
     const STORE_SHARDS = 'shards';
     const STORE_RECORDS = 'records';
@@ -28,7 +26,6 @@
     ];
 
     let idbApiPromise = null;
-    let dbPromise = null;
 
     function getIdbApi() {
         if (globalThis.BookmarkCanvasIdb && typeof globalThis.BookmarkCanvasIdb.openDB === 'function') {
@@ -59,47 +56,8 @@
     }
 
     async function openSearchDb() {
-        if (dbPromise) return dbPromise;
-
         const idb = await getIdbApi();
-        dbPromise = idb.openDB(DB_NAME, DB_VERSION, {
-            upgrade(db, oldVersion, newVersion, tx) {
-                if (!db.objectStoreNames.contains(STORE_META)) {
-                    db.createObjectStore(STORE_META);
-                }
-                if (!db.objectStoreNames.contains(STORE_SHARDS)) {
-                    db.createObjectStore(STORE_SHARDS);
-                }
-                if (!db.objectStoreNames.contains(STORE_RECORDS)) {
-                    const recordStore = db.createObjectStore(STORE_RECORDS, { keyPath: 'key' });
-                    recordStore.createIndex(INDEX_MODE, INDEX_MODE, { unique: false });
-                    recordStore.createIndex(INDEX_OWNER, INDEX_OWNER, { unique: false });
-                } else {
-                    const recordStore = tx ? tx.objectStore(STORE_RECORDS) : null;
-                    if (recordStore && !recordStore.indexNames.contains(INDEX_MODE)) {
-                        recordStore.createIndex(INDEX_MODE, INDEX_MODE, { unique: false });
-                    }
-                    if (recordStore && !recordStore.indexNames.contains(INDEX_OWNER)) {
-                        recordStore.createIndex(INDEX_OWNER, INDEX_OWNER, { unique: false });
-                    }
-                }
-                if (!db.objectStoreNames.contains(STORE_COORDINATES)) {
-                    const coordStore = db.createObjectStore(STORE_COORDINATES, { keyPath: 'id' });
-                    coordStore.createIndex(INDEX_OWNER, INDEX_OWNER, { unique: false });
-                } else {
-                    const coordStore = tx ? tx.objectStore(STORE_COORDINATES) : null;
-                    if (coordStore && !coordStore.indexNames.contains(INDEX_OWNER)) {
-                        coordStore.createIndex(INDEX_OWNER, INDEX_OWNER, { unique: false });
-                    }
-                }
-            }
-        });
-
-        dbPromise.catch(() => {
-            dbPromise = null;
-        });
-
-        return dbPromise;
+        return idb.openSearchDb();
     }
 
     function normalizeSignature(signature) {
@@ -512,7 +470,7 @@
         const meta = {
             signature,
             complete: true,
-            schemaVersion: DB_VERSION,
+            schemaVersion: db.version,
             storageFormat: RECORD_STORAGE_FORMAT,
             builtAt: Date.now(),
             counts: {
@@ -606,7 +564,7 @@
         const meta = Object.assign({}, existingMeta, {
             signature,
             complete: true,
-            schemaVersion: DB_VERSION,
+            schemaVersion: db.version,
             storageFormat: RECORD_STORAGE_FORMAT,
             builtAt: existingMeta.builtAt || Date.now(),
             updatedAt: Date.now(),
@@ -754,12 +712,37 @@
 
     const BOOKMARK_STATS_KEY = 'bookmark_visit_analytics';
 
+    const BOOKMARK_STATS_META_KEY = 'bookmark_visit_analytics_meta';
+    async function readVisitMeta(store) {
+        let meta = await store.get(BOOKMARK_STATS_META_KEY);
+        if (!meta) {
+            // One-time migration for an existing v3 ledger; serialized with resets/writes.
+            const previous = await store.get(BOOKMARK_STATS_KEY);
+            meta = { manualResetAt: previous?.meta?.manualResetAt || 0, savedAt: previous?.meta?.savedAt || 0 };
+            await store.put(meta, BOOKMARK_STATS_META_KEY);
+        }
+        return meta;
+    }
+    async function getBookmarkVisitMeta() {
+        const db = await openSearchDb();
+        const existing = await db.get(STORE_META, BOOKMARK_STATS_META_KEY);
+        if (existing) return existing;
+        const tx = db.transaction(STORE_META, 'readwrite');
+        const meta = await readVisitMeta(tx.store);
+        await tx.done;
+        return meta;
+    }
     async function saveBookmarkVisitStats(payload) {
         try {
             const db = await openSearchDb();
             const tx = db.transaction(STORE_META, 'readwrite');
             const metaStore = tx.objectStore(STORE_META);
+            const current = await readVisitMeta(metaStore);
+            const boundary = current.manualResetAt;
+            if (boundary && (!payload || (payload.meta?.lastPurgedAt || 0) < boundary)) { await tx.done; return false; }
+            if (payload?.meta) payload.meta.manualResetAt = boundary;
             await metaStore.put(payload, BOOKMARK_STATS_KEY);
+            await metaStore.put({ manualResetAt: boundary, savedAt: payload?.meta?.savedAt || 0 }, BOOKMARK_STATS_META_KEY);
             await tx.done;
             return true;
         } catch (err) {
@@ -778,7 +761,22 @@
         }
     }
 
+    async function resetBookmarkVisitStats() {
+        const db = await openSearchDb();
+        const tx = db.transaction(STORE_META, 'readwrite');
+        const previous = await readVisitMeta(tx.store);
+        const at = Math.max(Date.now(), (previous.manualResetAt || 0) + 1);
+        await tx.store.put({ archiveItems: [], dayBuckets: [], variants: [], missingTargets: [], knownTargets: [],
+            meta: { schemaVersion: 4, manualResetAt: at, lastPurgedAt: at, lastSyncTime: at,
+                savedAt: Math.max(at, (previous.savedAt || 0) + 1), syncedWithCompleteWhitelist: false } }, BOOKMARK_STATS_KEY);
+        await tx.store.put({ manualResetAt: at, savedAt: Math.max(at, (previous.savedAt || 0) + 1) }, BOOKMARK_STATS_META_KEY);
+        await tx.done;
+        return at;
+    }
     globalThis.SearchIndexDb = {
+        resetBookmarkVisitStats, getBookmarkVisitMeta,
+        getAllTimeTrackingRecords: async () => (await openSearchDb()).getAll('time_tracking'),
+        getSingleTimeTrackingRecord: async url => (await openSearchDb()).get('time_tracking', url),
         clearLegacyChromeStorageIndex,
         clearProcessedDirtyState,
         getDirtyState,

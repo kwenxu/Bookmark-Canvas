@@ -5913,3 +5913,14 @@ html.side-panel-mode .perf-tri-state button {
     outline: 1px dashed var(--section-color, var(--accent-primary, #1877f2));
     outline-offset: -1px;
 }
+
+.canvas-info-metrics-columns > .canvas-info-metric-wakes { grid-column: var(--canvas-info-wakes-position, 4); }
+.canvas-info-metrics-columns > .canvas-info-metric-activeTime { grid-column: var(--canvas-info-activeTime-position, 5); }
+.canvas-info-lightbox-card.canvas-info-hide-wakes .canvas-info-metric-wakes,
+.canvas-info-lightbox-card.canvas-info-hide-activeTime .canvas-info-metric-activeTime { display: none; }
+.canvas-info-metrics .canvas-info-metric-wakes.is-count-match .canvas-info-metric-value,
+.canvas-info-metrics .canvas-info-metric-activeTime.is-count-match .canvas-info-metric-value { color: var(--canvas-info-visit-color); }
+
+.canvas-info-lightbox-card { --canvas-info-wakes-width: var(--canvas-info-wakes-size, 72px); --canvas-info-activeTime-width: var(--canvas-info-activeTime-size, 84px); }
+.canvas-info-lightbox-card.canvas-info-hide-wakes { --canvas-info-wakes-width: 0px; }
+.canvas-info-lightbox-card.canvas-info-hide-activeTime { --canvas-info-activeTime-width: 0px; }

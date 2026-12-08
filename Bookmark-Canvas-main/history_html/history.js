@@ -331,6 +331,14 @@ function noteBookmarkBulkMutation(reason = '') {
     }
 }
 
+function notifyTrackingReferences(command) {
+    // Tracking is auxiliary: neither a failed receiver nor a slow rebuild blocks edits.
+    void (async () => {
+        try { await browserAPI.runtime.sendMessage({ action: 'bcs-time-tracking', command }); }
+        catch (error) { console.warn('[Time tracking] Reference notification failed:', error); }
+    })();
+}
+
 async function beginBookmarkBulkMute(reason = 'bulk-bookmark-operation', options = {}) {
     const normalizedReason = String(reason || 'bulk-bookmark-operation');
     bookmarkBulkMuteDepth += 1;
@@ -340,6 +348,7 @@ async function beginBookmarkBulkMute(reason = 'bulk-bookmark-operation', options
     }
     bookmarkBulkMuteIgnoreUntil = 0;
     if (bookmarkBulkMuteDepth === 1) {
+        notifyTrackingReferences('references-begin');
         clearBookmarkBulkQueuedEvents();
         try { clearCanvasLazyChangeHints('bulk-bookmark-begin'); } catch (_) { }
     }
@@ -356,6 +365,7 @@ async function endBookmarkBulkMute(reason = '', options = {}) {
         return { active: true, depth: bookmarkBulkMuteDepth, reason: normalizedReason };
     }
 
+    notifyTrackingReferences('references-end');
     const hadBulkMutations = bookmarkBulkNeedsRefresh;
     const shouldRefreshTree = options.refreshTree !== false && hadBulkMutations;
 
@@ -4373,6 +4383,7 @@ function setupSidePanelSettingsMenu() {
             }
             return;
         }
+        if (action === 'open-info-manage') { window.CanvasInfoManage.open(); return; }
         if (action === 'open-canvas-manage') {
             const canvasBtn = document.getElementById('canvasOpenManageBridgeBtn');
             if (canvasBtn && typeof canvasBtn.click === 'function') {
@@ -15755,11 +15766,6 @@ async function handleBookmarkCreateRealtime(id, bookmark, options = {}) {
             schedulePermanentTreeSharedMutationRefresh('onCreated');
         }
         scheduleCachedCurrentTreeSnapshotRefresh('onCreated');
-        if (bookmark && bookmark.url && typeof window !== 'undefined' && window.HistoryStatsService &&
-            typeof window.HistoryStatsService.isCacheReady === 'function' && window.HistoryStatsService.isCacheReady() &&
-            typeof window.HistoryStatsService.seedNewBookmarks === 'function') {
-            window.HistoryStatsService.seedNewBookmarks([bookmark]).catch(() => {});
-        }
     }
 }
 

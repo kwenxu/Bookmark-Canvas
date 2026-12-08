@@ -938,7 +938,7 @@ test('count window custom dates apply independently and removed visit status can
     assert.equal(h.api.state().counted.preset, 'custom');
     assert.equal(h.api.state().visited.preset, 'all');
     assert.match(h.api.countLabel(), /2026-12-01/);
-    assert.equal(doc.querySelectorAll('.canvas-search-filter-time .canvas-search-filter-presets').length, 3);
+    assert.equal(doc.querySelectorAll('.canvas-search-filter-time .canvas-search-filter-presets').length, 5);
   } finally { h.close(); }
 });
 
@@ -1633,5 +1633,53 @@ test('popover preserves aria-expanded across toolbar rerenders, traps Tab, scope
     const ctx = h.api.begin('', 'filter');
     assert.equal(ctx.created.start, ctx.visited.start, 'created and visited share the same frozen now');
     assert.equal(dateReads, 1, 'begin() samples current Date once');
+  } finally { h.close(); }
+});
+
+test('wake/duration commands preserve @time and respect English token boundaries', () => {
+  const h = harness();
+  try {
+    const start = source.indexOf('function parseCanvasTrackingQuery('), end = source.indexOf('function isCanvasTimeSearchQuery(', start);
+    vm.runInContext(source.slice(start, end), h.context);
+    for (const q of ['@唤醒', '{@唤醒}', '@wake', '@wakes alpha']) assert.equal(h.context.isCanvasWakeSearchQuery(q), true);
+    for (const q of ['@时长', '{@活跃}', '@active', '@duration alpha']) assert.equal(h.context.isCanvasActiveTimeSearchQuery(q), true);
+    for (const q of ['@wakeup', '@activewear', '@durationExtra', '@time', '@时间']) assert.equal(h.context.parseCanvasTrackingQuery(q), null);
+    h.api.syncCommand('@时长'); assert.equal(h.api.state().sort, 'activeTime');
+    h.api.syncCommand('@唤醒'); assert.equal(h.api.state().sort, 'wakeCount');
+    h.api.syncCommand('ordinary'); assert.equal(h.api.state().sort, 'default');
+  } finally { h.close(); }
+});
+
+test('visit/wake/duration ranges remain independent, intersect at zero, and prune folders without resurrecting leaves', async () => {
+  const h = harness();
+  try {
+    const state = h.api.state(); state.counted={preset:'7'}; state.wakes={preset:'30'};state.activeTime={preset:'90'};
+    let received;
+    h.window.HistoryStatsService={ensureMetrics:async options=>{received=options;}};
+    h.api.begin('query','input');await h.api.prepareStats();
+    assert.equal((received.counted.end-received.counted.start)/86400000,7);
+    assert.equal((received.wakes.end-received.wakes.start)/86400000,30);
+    assert.equal((received.activeTime.end-received.activeTime.start)/86400000,90);
+    const a=item('a',Date.now()), b=item('b',Date.now());
+    h.stats.set(a.url,{visitCount:1,wakeCount:3,activeTimeMs:0});
+    h.stats.set(b.url,{visitCount:1,wakeCount:0,activeTimeMs:3000});
+    assert.deepEqual(ids(h.api.filterIndex([a,b])),[]);
+    const pruned=h.api.pruneTree({id:'folder',children:[a,b]},a);
+    assert.equal(pruned.children.length,0);
+    state.counted={preset:'all'};state.wakes={preset:'all'};state.activeTime={preset:'all'};state.sort='wakeCount';state.dir='asc';
+    h.api.begin('query','system');
+    assert.deepEqual(ids(h.api.sortResults([b,a])),['a','b'],'zero stays after nonzero even ascending');
+  } finally { h.close(); }
+});
+
+test('highlightSearchKeywords strips @唤醒/@时长/@wakes/@duration/@active command tokens without false-positive marks', () => {
+  const h = harness();
+  try {
+    h.context.escapeHtml ||= s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    vm.runInContext(extract('highlightSearchKeywords'), h.context);
+    assert.equal(h.context.highlightSearchKeywords('Active duration wake guide', '@active'), 'Active duration wake guide');
+    assert.equal(h.context.highlightSearchKeywords('Active duration wake guide', '{@duration}'), 'Active duration wake guide');
+    assert.equal(h.context.highlightSearchKeywords('唤醒与活跃时长统计', '@时长'), '唤醒与活跃时长统计');
+    assert.equal(h.context.highlightSearchKeywords('React active hooks', '@wakes react'), '<mark>React</mark> active hooks');
   } finally { h.close(); }
 });

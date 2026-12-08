@@ -8,8 +8,8 @@
         if (!card || !card.querySelector('.bookmark-tree')) return () => {};
         const isEn = typeof currentLang !== 'undefined' && currentLang === 'en';
         const labels = isEn
-            ? { created: 'Created', visited: 'Last visited', visits: 'Visits', tree: 'Bookmarks', fields: 'Fields', pending: 'Loading', unknown: 'Unavailable', empty: 'No visits recorded', folder: 'Visits to bookmarks in this folder' }
-            : { created: '创建时间', visited: '最近访问', visits: '访问次数', tree: '书签树', fields: '字段', pending: '加载中', unknown: '暂无数据', empty: '暂无访问记录', folder: '文件夹内书签的累计访问次数' };
+            ? { created: 'Created', visited: 'Last visited', visits: 'Visits', wakes: 'Wakes', activeTime: 'Composite time', tree: 'Bookmarks', fields: 'Fields', pending: 'Loading', unknown: 'Unavailable', empty: 'No visits recorded', folder: 'Visits to bookmarks in this folder' }
+            : { created: '创建时间', visited: '最近访问', visits: '访问次数', wakes: '唤醒次数', activeTime: '综合时长', tree: '书签树', fields: '字段', pending: '加载中', unknown: '暂无数据', empty: '暂无访问记录', folder: '文件夹内书签的累计访问次数' };
         const service = root.HistoryStatsService;
         let status = service && typeof service.isCacheReady === 'function' && service.isCacheReady() ? 'ready' : 'pending';
         let visitIndex = null;
@@ -21,7 +21,7 @@
         const scrollControllers = new Map();
         let generation = 0;
         let savedTreeIndex = null;
-        const timeSettings = { created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' } };
+        const timeSettings = { created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, wakes: { preset: 'all' }, activeTime: { preset: 'all' } };
         const colorSettingsKey = 'canvasInfoOverviewVisitColors';
         const defaultTiers = [
             { threshold: 10, color: null, defaultKey: 'warm' },
@@ -49,16 +49,21 @@
             });
             tiers.sort((a, b) => a.threshold - b.threshold);
         }
-        const highlight = { visitsEnabled: storedColors && typeof storedColors.enabled === 'boolean' ? storedColors.enabled : true, tiers };
+        const highlight = { target: ['visits', 'wakes', 'activeTime'].includes(storedColors?.target) ? storedColors.target : 'visits', visitsEnabled: storedColors && typeof storedColors.enabled === 'boolean' ? storedColors.enabled : true, tiers };
         let windowIndex = null;
         let windowStatus = 'ready';
         let windowRevision = 0;
-        const enabled = { created: true, visited: true, visits: true };
+        const metricUnavailable = { counted: false, wakes: false, activeTime: false };
+        const enabled = { created: true, visited: true, visits: true, wakes: true, activeTime: true };
         const layoutKey = 'canvasInfoOverviewColumnLayout';
-        const defaults = { order: ['created', 'visited', 'visits', 'tree'], widths: { created: 106, visited: 106, visits: 72, tree: 360 } };
+        const defaults = { order: ['created', 'visited', 'visits', 'wakes', 'activeTime', 'tree'], widths: { created: 106, visited: 106, visits: 72, wakes: 72, activeTime: 84, tree: 360 } };
         let storedLayout = null;
         try { storedLayout = JSON.parse(root.localStorage.getItem(layoutKey) || 'null'); } catch (_) { }
-        const order = storedLayout && Array.isArray(storedLayout.order) && storedLayout.order.length === 4 && defaults.order.every(key => storedLayout.order.includes(key)) ? storedLayout.order.slice() : defaults.order.slice();
+        const order = storedLayout && Array.isArray(storedLayout.order) && ['created', 'visited', 'visits', 'tree'].every(key => storedLayout.order.includes(key))
+            ? [...new Set(storedLayout.order.filter(key => defaults.order.includes(key)))] : defaults.order.slice();
+        let insert = order.indexOf('visits') + 1;
+        for (const key of ['wakes', 'activeTime']) { if (!order.includes(key)) order.splice(insert, 0, key); insert = order.indexOf(key) + 1; }
+        for (const key of Object.keys(enabled)) { if (typeof storedLayout?.enabled?.[key] === 'boolean') enabled[key] = storedLayout.enabled[key]; card.classList.toggle(`canvas-info-hide-${key}`, !enabled[key]); }
         const widths = { ...defaults.widths };
         defaults.order.forEach(key => {
             const value = Number(storedLayout && storedLayout.widths && storedLayout.widths[key]);
@@ -70,11 +75,11 @@
         let appliedOrder = '';
 
         function saveLayout() {
-            try { root.localStorage.setItem(layoutKey, JSON.stringify({ order, widths })); } catch (_) { }
+            try { root.localStorage.setItem(layoutKey, JSON.stringify({ order, widths, enabled })); } catch (_) { }
         }
 
         function saveHighlight() {
-            try { root.localStorage.setItem(colorSettingsKey, JSON.stringify({ version: 3, enabled: highlight.visitsEnabled, tiers: highlight.tiers.map(({ threshold, color, defaultKey }) => ({ threshold, color, defaultKey })) })); } catch (_) { }
+            try { root.localStorage.setItem(colorSettingsKey, JSON.stringify({ version: 3, target: highlight.target, enabled: highlight.visitsEnabled, tiers: highlight.tiers.map(({ threshold, color, defaultKey }) => ({ threshold, color, defaultKey })) })); } catch (_) { }
         }
 
         function applyLayout() {
@@ -154,34 +159,51 @@
 
         async function updateVisitWindow() {
             const revision = ++windowRevision;
-            const bounds = timeRange(timeSettings.counted);
-            if (!bounds) {
-                windowIndex = null;
-                windowStatus = 'ready';
-                card.querySelectorAll('.canvas-info-settings-status').forEach(note => { note.textContent = ''; });
-                schedule();
-                return;
-            }
-            const dayLabel = value => {
-                const d = new Date(value);
-                return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
-            };
+            const dayLabel = value => { const d = new Date(value); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
+            const options = {};
+            const metricKeys = ['counted', 'wakes', 'activeTime'];
+            for (const key of metricKeys) { const bounds = timeRange(timeSettings[key]); options[key] = bounds ? { start: dayLabel(bounds.start), end: dayLabel(bounds.end) } : null; }
             windowStatus = 'pending';
             windowIndex = null;
+            for (const key of metricKeys) metricUnavailable[key] = false;
             schedule();
             try {
-                if (!service || typeof service.ensureVisitWindow !== 'function') throw new Error('unavailable');
-                const result = await service.ensureVisitWindow({ start: dayLabel(bounds.start), end: dayLabel(bounds.end) });
+                if (!service || typeof service.ensureMetrics !== 'function') throw new Error('unavailable');
+                const result = await service.ensureMetrics(options);
                 if (closed || revision !== windowRevision) return;
                 windowIndex = result;
                 windowStatus = 'ready';
+                status = 'ready';
             } catch (_) {
                 if (closed || revision !== windowRevision) return;
+                const activeKeys = metricKeys.filter(key => options[key]);
+                const validOptions = { counted: null, wakes: null, activeTime: null };
+                if (activeKeys.length <= 1) {
+                    if (activeKeys[0]) metricUnavailable[activeKeys[0]] = true;
+                } else {
+                    for (const key of activeKeys) {
+                        try {
+                            await service.ensureMetrics({ counted: null, wakes: null, activeTime: null, [key]: options[key] });
+                            validOptions[key] = options[key];
+                        } catch (_) {
+                            metricUnavailable[key] = true;
+                        }
+                        if (closed || revision !== windowRevision) return;
+                    }
+                }
+                if (service && typeof service.ensureMetrics === 'function') {
+                    try {
+                        const partial = await service.ensureMetrics(validOptions);
+                        if (closed || revision !== windowRevision) return;
+                        windowIndex = partial;
+                        status = 'ready';
+                    } catch (_) { }
+                }
                 windowStatus = 'unavailable';
             }
             card.querySelectorAll('.canvas-info-settings-status').forEach(note => {
                 note.textContent = windowStatus === 'unavailable'
-                    ? (isEn ? 'Visit counts are unavailable for this period. Choose a recent period or Lifetime.' : '该时间范围的访问次数不可用，请选择较近的时间或累计。')
+                    ? (isEn ? 'Daily details are unavailable for this period. Choose a recent period or Lifetime.' : '该时间范围的逐日明细不可用，请选择较近的时间或累计。')
                     : '';
             });
             schedule();
@@ -268,7 +290,7 @@
             };
             sectionTitle(isEn ? 'Time range' : '时间范围');
             const choices = [['all', isEn ? 'All' : '全部'], ['7', isEn ? '7 days' : '近7天'], ['30', isEn ? '30 days' : '近30天'], ['90', isEn ? '90 days' : '近90天'], ['custom', isEn ? 'Custom' : '自定义']];
-            ['created', 'visited', 'counted'].forEach(key => {
+            ['created', 'visited', 'counted', 'wakes', 'activeTime'].forEach(key => {
                 const field = document.createElement('fieldset');
                 const legend = document.createElement('legend');
                 legend.textContent = labels[key === 'counted' ? 'visits' : key];
@@ -361,14 +383,14 @@
                 const commit = value => {
                     timeSettings[key] = value;
                     setActive(value.preset);
-                    if (key === 'counted') updateVisitWindow(); else schedule();
+                    if (['counted', 'wakes', 'activeTime'].includes(key)) updateVisitWindow(); else schedule();
                 };
                 choices.forEach(([preset, name]) => {
                     const btn = document.createElement('button');
                     btn.type = 'button';
                     btn.className = `canvas-temp-bubble-chip${preset === 'all' ? ' active' : ''}`;
                     btn.dataset.preset = preset;
-                    btn.textContent = key === 'counted' && preset === 'all' ? (isEn ? 'Lifetime' : '累计') : name;
+                    btn.textContent = ['counted', 'wakes', 'activeTime'].includes(key) && preset === 'all' ? (isEn ? 'Lifetime' : '累计') : name;
                     btn.setAttribute('aria-pressed', String(preset === 'all'));
                     btn.addEventListener('click', () => {
                         dates.hidden = preset !== 'custom';
@@ -401,8 +423,13 @@
             const enabledInput = document.createElement('input');
             enabledInput.type = 'checkbox';
             enabledInput.checked = highlight.visitsEnabled;
-            enableLabel.append(enabledInput, document.createTextNode(isEn ? 'Emphasize visits' : '访问较多'));
+            enableLabel.append(enabledInput, document.createTextNode(isEn ? 'Highlight metric' : '高亮指标'));
             thresholdRow.appendChild(enableLabel);
+            const target = document.createElement('select'); target.setAttribute('aria-label', isEn ? 'Highlight metric' : '高亮指标');
+            for (const key of ['visits', 'wakes', 'activeTime']) { const option = document.createElement('option'); option.value = key; option.textContent = labels[key]; target.append(option); }
+            target.value = highlight.target;
+            target.addEventListener('change', () => { highlight.target = target.value; saveHighlight(); renderTiers(); schedule(); });
+            thresholdRow.appendChild(target);
             const tierList = document.createElement('div');
             tierList.className = 'canvas-info-visit-tiers';
             const addTier = document.createElement('button');
@@ -428,7 +455,7 @@
                     thresholdLabel.htmlFor = threshold.id;
                     thresholdLabel.textContent = isEn ? 'At least' : '达到';
                     const unit = document.createElement('span');
-                    unit.textContent = isEn ? 'visits' : '次以上';
+                    unit.textContent = highlight.target === 'activeTime' ? (isEn ? 'minutes' : '分钟以上') : (isEn ? 'count' : '次以上');
                     const color = document.createElement('input');
                     color.type = 'color';
                     const fallbackColors = { warm: '#a85b14', strong: '#9f4b15', deep: '#923b14', deepest: '#842e13', extra: '#752110', maximum: '#68150d' };
@@ -792,7 +819,7 @@
             fields.appendChild(summary);
             const panel = document.createElement('div');
             panel.className = 'canvas-info-fields-panel';
-            ['created', 'visited', 'visits'].forEach(key => {
+            ['created', 'visited', 'visits', 'wakes', 'activeTime'].forEach(key => {
                 const label = document.createElement('label');
                 const input = document.createElement('input');
                 input.type = 'checkbox';
@@ -800,7 +827,7 @@
                 input.addEventListener('change', () => {
                     enabled[key] = input.checked;
                     card.classList.toggle(`canvas-info-hide-${key}`, !input.checked);
-                    applyLayout();
+                    applyLayout(); saveLayout();
                 });
                 label.append(input, document.createTextNode(labels[key]));
                 panel.appendChild(label);
@@ -873,7 +900,7 @@
             if (status === 'ready' && service && typeof service.getBookmarkStatsFromIndex === 'function' && (!isFolder || raw)) {
                 if (statsCache.has(item)) stats = statsCache.get(item);
                 else {
-                    try { stats = service.getBookmarkStatsFromIndex(item, timeSettings.counted.preset === 'all' ? visitIndex : windowIndex); } catch (_) { }
+                    try { stats = service.getBookmarkStatsFromIndex(item, windowIndex || visitIndex); } catch (_) { }
                     statsCache.set(item, stats);
                 }
             }
@@ -882,22 +909,36 @@
             const last = rawLast > 0 && Number.isFinite(new Date(rawLast).getTime()) ? rawLast : 0;
             const count = Number(stats && stats.visitCount) || 0;
             const lastText = last > 0 ? dateFormatter.format(new Date(last)) : (waiting ? '…' : '—');
-            const countPending = timeSettings.counted.preset !== 'all' && windowStatus !== 'ready';
+            const countUnavailable = timeSettings.counted.preset !== 'all' && metricUnavailable.counted;
+            const countPending = timeSettings.counted.preset !== 'all' && (windowStatus === 'pending' || countUnavailable);
             const countText = countPending ? (windowStatus === 'pending' ? '…' : '—') : count > 0 ? count.toLocaleString(locale) : (waiting ? '…' : '—');
             const missing = waiting ? labels.pending : (stats ? labels.empty : labels.unknown);
             cell(metrics, 'visited', lastText, last > 0 ? new Date(last).toLocaleString(locale) : missing);
             metrics.querySelector('.canvas-info-metric-visited').classList.toggle('is-match', inRange(last, timeSettings.visited));
-            cell(metrics, 'visits', countText, countPending && windowStatus === 'unavailable' ? (isEn ? 'This visit period is unavailable' : '该时间范围的访问次数不可用') : stats && isFolder ? labels.folder : (count > 0 ? labels.visits : missing), isFolder ? labels.folder : labels.visits);
-            const visitsTarget = metrics.querySelector('.canvas-info-metric-visits');
-            const match = highlight.visitsEnabled && !!stats && !waiting && !countPending
-                ? highlight.tiers.reduce((best, tier) => count >= tier.threshold && (!best || tier.threshold > best.threshold) ? tier : best, null)
+            cell(metrics, 'visits', countText, countUnavailable ? (isEn ? 'This visit period is unavailable' : '该时间范围的逐日明细不可用') : stats && isFolder ? labels.folder : (count > 0 ? labels.visits : missing), isFolder ? labels.folder : labels.visits);
+            const wakes = Number(stats?.wakeCount) || 0, duration = Number(stats?.activeTimeMs) || 0;
+            for (const key of ['wakes', 'activeTime']) {
+                const isKeyPending = timeSettings[key].preset !== 'all' && windowStatus === 'pending';
+                const unavailable = timeSettings[key].preset !== 'all' && metricUnavailable[key];
+                const value = key === 'wakes' ? (wakes > 0 ? wakes.toLocaleString(locale) : '—') : service?.formatActiveTime?.(duration, true) || '—';
+                const title = key === 'wakes' ? labels.wakes : `${service?.formatActiveTime?.(duration) || '—'}${stats?.lastActiveTime ? ` · ${new Date(stats.lastActiveTime).toLocaleString(locale)}` : ''}`;
+                cell(metrics, key, waiting || isKeyPending ? '…' : unavailable ? '—' : value, unavailable ? labels.unknown : title, labels[key]);
+            }
+            for (const key of ['visits', 'wakes', 'activeTime']) metrics.querySelector(`.canvas-info-metric-${key}`).classList.remove('is-count-match');
+            const visitsTarget = metrics.querySelector(`.canvas-info-metric-${highlight.target}`);
+            const targetSettingKey = highlight.target === 'visits' ? 'counted' : highlight.target;
+            const targetPending = timeSettings[targetSettingKey].preset !== 'all' && (windowStatus === 'pending' || metricUnavailable[targetSettingKey]);
+            const highlightedValue = highlight.target === 'wakes' ? wakes : highlight.target === 'activeTime' ? duration / 60000 : count;
+            const match = highlight.visitsEnabled && !!stats && !waiting && !targetPending
+                ? highlight.tiers.reduce((best, tier) => highlightedValue >= tier.threshold && (!best || tier.threshold > best.threshold) ? tier : best, null)
                 : null;
             visitsTarget.classList.toggle('is-count-match', !!match);
             if (match) {
                 visitsTarget.style.setProperty('--canvas-info-visit-color', match.color || `var(--canvas-info-visit-${match.defaultKey})`);
-                const description = isEn ? `At least ${match.threshold} visits` : `达到 ${match.threshold} 次`;
+                const description = `${labels[highlight.target]} ≥ ${match.threshold}${highlight.target === 'activeTime' ? ' min' : ''}`;
+                const baseLabel = highlight.target === 'visits' ? (isFolder ? labels.folder : labels.visits) : labels[highlight.target];
                 visitsTarget.title += ` · ${description}`;
-                visitsTarget.querySelector('.canvas-info-metric-label').textContent = `${isFolder ? labels.folder : labels.visits}（${description}）：`;
+                visitsTarget.querySelector('.canvas-info-metric-label').textContent = `${baseLabel}（${description}）：`;
             } else visitsTarget.style.removeProperty('--canvas-info-visit-color');
         }
 
@@ -943,11 +984,11 @@
         });
         observer.observe(card, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-node-id', 'data-node-url', 'data-node-type'] });
         const onStats = () => {
-            if (service && typeof service.isCacheReady === 'function' && service.isCacheReady()) {
+            if (service && (typeof service.ensureMetrics === 'function' || (typeof service.isCacheReady === 'function' && service.isCacheReady()))) {
                 status = 'ready';
                 // The service may replace its map after a background reconciliation.
                 visitIndex = null;
-                if (timeSettings.counted.preset !== 'all') updateVisitWindow();
+                updateVisitWindow();
             }
             schedule();
         };
@@ -958,8 +999,7 @@
             const next = new Date();
             next.setHours(24, 0, 0, 0);
             midnightTimer = root.setTimeout(() => {
-                if (timeSettings.counted.preset !== 'all') updateVisitWindow();
-                else schedule();
+                updateVisitWindow();
                 scheduleMidnight();
             }, Math.max(1, next.getTime() - Date.now()));
         }
@@ -1008,7 +1048,7 @@
                 tree.querySelectorAll('.tree-item[data-node-id]').forEach(row => row.style.removeProperty('--canvas-info-row-indent'));
                 tree.querySelectorAll('.canvas-info-metrics-header, .canvas-info-metrics').forEach(el => el.remove());
             });
-            ['created', 'visited', 'visits'].forEach(key => card.classList.remove(`canvas-info-hide-${key}`));
+            ['created', 'visited', 'visits', 'wakes', 'activeTime'].forEach(key => card.classList.remove(`canvas-info-hide-${key}`));
             ['before-width', 'after-width', 'tree-width', 'grid-template', ...defaults.order.map(key => `${key}-position`), ...defaults.order.filter(key => key !== 'tree').map(key => `${key}-size`)].forEach(key => card.style.removeProperty(`--canvas-info-${key}`));
         };
     }

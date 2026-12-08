@@ -586,6 +586,16 @@ function getCanvasTimeSearchNeedle(query) {
     return null;
 }
 
+function parseCanvasTrackingQuery(query) {
+    const text = String(query || '').trim();
+    const match = /^(?:\{@(唤醒|时长|活跃|wake|wakes|active|duration)\}|@(唤醒|时长|活跃|wake|wakes|active|duration)(?![a-z0-9_]))\s*(.*)$/i.exec(text);
+    if (!match) return null;
+    return { field: /^(唤醒|wake|wakes)$/i.test(match[1] || match[2]) ? 'wakeCount' : 'activeTime', needle: match[3].trim() };
+}
+function isCanvasWakeSearchQuery(query) { return parseCanvasTrackingQuery(query)?.field === 'wakeCount'; }
+function isCanvasActiveTimeSearchQuery(query) { return parseCanvasTrackingQuery(query)?.field === 'activeTime'; }
+function formatCanvasTrackingTime(ms, compact = false) { return window.TimeTrackingClient?.format(ms, compact) || '—'; }
+
 function isCanvasTimeSearchQuery(query) {
     return getCanvasTimeSearchNeedle(query) !== null;
 }
@@ -4490,8 +4500,22 @@ function highlightSearchKeywords(text, query) {
 
     // 过滤去重，剔除独立特殊模式符号（如 #、*、@、@最近、@时间、@recent、@time、@热度、@hot、@点击、@click、@历史、@history、@创建、@create、.、..、...），允许 #tag、*note、@time、@recent、@hot、@click 高亮其实际词，避免纯点号错误高亮省略号
     let uniqueTokens = Array.from(new Set(rawTokens))
-        .filter(t => !['#', '*', '@', '@最近', '@时间', '@recent', '@time', '@热度', '@hot', '@点击', '@click', '@次数', '@排行', '@visit', '@历史', '@history', '@创建', '@create'].includes(t) && !/^\.+$/.test(t))
+        .filter(t => ![
+            '#', '*', '@',
+            '@最近', '@时间', '@recent', '@time', '{@}', '{@最近}', '{@时间}', '{@recent}', '{@time}',
+            '@热度', '@hot', '@点击', '@click', '@次数', '@排行', '@visit', '{@热度}', '{@hot}', '{@点击}', '{@click}', '{@次数}', '{@排行}', '{@visit}',
+            '@历史', '@history', '@创建', '@create', '{@历史}', '{@history}', '{@创建}', '{@create}',
+            '@唤醒', '@时长', '@活跃', '@wake', '@wakes', '@active', '@duration',
+            '{@唤醒}', '{@时长}', '{@活跃}', '{@wake}', '{@wakes}', '{@active}', '{@duration}'
+        ].includes(t) && !/^\.+$/.test(t))
         .map(t => {
+            if (t.startsWith('{@') && t.includes('}')) {
+                const closeIdx = t.indexOf('}');
+                const cmd = t.slice(0, closeIdx + 1);
+                if (/^\{@(最近|时间|recent|time|热度|hot|点击|click|次数|排行|visit|历史|history|创建|create|唤醒|时长|活跃|wake|wakes|active|duration)\}$/i.test(cmd)) {
+                    return t.slice(closeIdx + 1);
+                }
+            }
             if (t.startsWith('@最近')) return t.slice(3);
             if (t.startsWith('@recent')) return t.slice(7);
             if (t.startsWith('@热度')) return t.slice(3);
@@ -4507,6 +4531,10 @@ function highlightSearchKeywords(text, query) {
             if (t.startsWith('@排行')) return t.slice(3);
             if (t.startsWith('@click')) return t.slice(6);
             if (t.startsWith('@visit')) return t.slice(6);
+            if (t.startsWith('@唤醒')) return t.slice(3);
+            if (t.startsWith('@时长')) return t.slice(3);
+            if (t.startsWith('@活跃')) return t.slice(3);
+            if (/^@(?:wakes|wake|active|duration)(?![a-z0-9_])/i.test(t)) return '';
             if (t.startsWith('#') || t.startsWith('*') || t.startsWith('@')) return t.slice(1);
             return t;
         })
@@ -4690,6 +4718,8 @@ const CANVAS_SEARCH_JSON_EXTRA_FIELD_DEFS = [
     { key: 'path', zh: '路径', en: 'Path' },
     { key: 'dateAdded', zh: '创建时间', en: 'Created' },
     { key: 'lastVisitTime', zh: '最近访问', en: 'Visited' },
+    { key: 'wakeCount', zh: '唤醒次数', en: 'Wakes' },
+    { key: 'activeTime', zh: '综合时长', en: 'Composite time' },
     { key: 'visitCount', zh: '访问频次', en: 'Visits' }
 ];
 
@@ -4698,6 +4728,8 @@ const CANVAS_SEARCH_GRID_MD_FIELD_DEFS = [
     { key: 'path', zh: '路径', en: 'Path' },
     { key: 'dateAdded', zh: '创建时间', en: 'Created' },
     { key: 'lastVisitTime', zh: '最近访问', en: 'Visited' },
+    { key: 'wakeCount', zh: '唤醒次数', en: 'Wakes' },
+    { key: 'activeTime', zh: '综合时长', en: 'Composite time' },
     { key: 'visitCount', zh: '访问频次', en: 'Visits' },
     { key: 'url', zh: '网址', en: 'URL' }
 ];
@@ -4738,7 +4770,7 @@ function getSearchExportJsonFieldsSet() {
             }
         }
     } catch (_) { }
-    return new Set(allowed);
+    return new Set([...allowed].filter(key => !['wakeCount', 'activeTime'].includes(key)));
 }
 
 function saveSearchExportJsonFieldsSet(set) {
@@ -5786,6 +5818,12 @@ function getSearchExportSnapshot() {
     } : null;
     return { pinned, permanentCopies, scope,
         visitIndex: window.CanvasSearchFilters?.countIndex?.() || null,
+        visitRevision: window.HistoryStatsService?.getVisitRevision?.(),
+        timeRevision: window.TimeTrackingClient?.revision,
+        wakeCountRange: window.CanvasSearchFilters?.metricOptions?.().wakes || null,
+        activeTimeRange: window.CanvasSearchFilters?.metricOptions?.().activeTime || null,
+        wakeCountLabel: window.CanvasSearchFilters?.metricLabel?.('wakes'),
+        activeTimeLabel: window.CanvasSearchFilters?.metricLabel?.('activeTime'),
         visitCountRange: window.CanvasSearchFilters?.countBounds?.() || null,
         visitCountLabel: window.CanvasSearchFilters?.countLabel?.() || null
     };
@@ -6186,6 +6224,11 @@ function extractSearchItemMetadataSnapshot(entry, fallbackEntry = null, options 
             : '';
     }
 
+    const tracking = options.exportSnapshot?.visitIndex && window.HistoryStatsService
+        ? window.HistoryStatsService.getBookmarkStatsFromIndex(raw || src, options.exportSnapshot.visitIndex)
+        : (typeof getCanvasBookmarkVisitStats === 'function' ? getCanvasBookmarkVisitStats(raw || src) : {});
+    const wakeCount = Number(src?.wakeCount ?? tracking.wakeCount) || 0;
+    const activeTimeMs = Number(src?.activeTimeMs ?? src?.activeTime ?? tracking.activeTimeMs) || 0;
     const url = String(
         (src && src.url)
         || (raw && raw.url)
@@ -6200,6 +6243,7 @@ function extractSearchItemMetadataSnapshot(entry, fallbackEntry = null, options 
         dateAddedText,
         lastVisitTime: lastVisitTime > 0 ? lastVisitTime : 0,
         lastVisitTimeText,
+        wakeCount, activeTimeMs, activeTimeText: typeof formatCanvasTrackingTime === 'function' ? formatCanvasTrackingTime(activeTimeMs) : '—',
         visitCount: visitCount > 0 ? visitCount : 0,
         url
     };
@@ -6308,6 +6352,8 @@ function formatTableRowCellPlainText(rowData, field, isZh, options = {}) {
             const snap = (options && options.metaSnapshot) || extractSearchItemMetadataSnapshot(rowData);
             return snap.lastVisitTimeText || '-';
         }
+        case 'wakeCount': return String(Number(rowData.wakeCount) || 0);
+        case 'activeTime': return formatCanvasTrackingTime(Number(rowData.activeTimeMs ?? rowData.activeTime) || 0);
         case 'visitCount': {
             const val = Number(rowData.visitCount || 0);
             return val > 0 ? String(val) : '-';
@@ -6502,6 +6548,8 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
         if (fieldsSet.has('lastVisitTime') && snap.lastVisitTimeText) {
             lines.push(`   - ${isZh ? '最近访问' : 'Last Visited'}: ${snap.lastVisitTimeText}`);
         }
+        if (fieldsSet.has('wakeCount')) lines.push(`   - ${exportSnapshot.wakeCountLabel || (isZh ? '唤醒次数' : 'Wakes')}: ${snap.wakeCount}`);
+        if (fieldsSet.has('activeTime')) lines.push(`   - ${exportSnapshot.activeTimeLabel || (isZh ? '综合时长' : 'Composite time')}: ${snap.activeTimeText}`);
         if (fieldsSet.has('visitCount') && (snap.visitCount > 0 || exportSnapshot.visitCountRange)) {
             lines.push(`   - ${exportSnapshot.visitCountLabel || (isZh ? '访问次数' : 'Visits')}: ${snap.visitCount}`);
         }
@@ -6558,6 +6606,8 @@ function buildSearchGridMarkdownList(visualRows, isZh, options = {}) {
             if (fieldsSet.has('lastVisitTime') && snap.lastVisitTimeText) {
                 lines.push(`   - ${isZh ? '最近访问' : 'Last Visited'}: ${snap.lastVisitTimeText}`);
             }
+            if (fieldsSet.has('wakeCount')) lines.push(`   - ${exportSnapshot.wakeCountLabel || (isZh ? '唤醒次数' : 'Wakes')}: ${snap.wakeCount}`);
+            if (fieldsSet.has('activeTime')) lines.push(`   - ${exportSnapshot.activeTimeLabel || (isZh ? '综合时长' : 'Composite time')}: ${snap.activeTimeText}`);
             if (fieldsSet.has('visitCount') && (snap.visitCount > 0 || exportSnapshot.visitCountRange)) {
                 lines.push(`   - ${exportSnapshot.visitCountLabel || (isZh ? '访问次数' : 'Visits')}: ${snap.visitCount}`);
             }
@@ -6617,6 +6667,14 @@ function attachSearchMetaToJsonPayloadItem(payload, metaEntry, includeSearchMeta
     if (jsonFieldsSet.has('lastVisitTime') && snap.lastVisitTime > 0) {
         searchMeta.lastVisitTime = snap.lastVisitTime;
         if (snap.lastVisitTimeText) searchMeta.lastVisitTimeText = snap.lastVisitTimeText;
+    }
+    if (jsonFieldsSet.has('wakeCount')) {
+        searchMeta.wakeCount = snap.wakeCount;
+        if (exportSnapshot.wakeCountRange) searchMeta.wakeCountRange = { ...exportSnapshot.wakeCountRange };
+    }
+    if (jsonFieldsSet.has('activeTime')) {
+        searchMeta.activeTimeMs = snap.activeTimeMs; searchMeta.activeTimeText = snap.activeTimeText;
+        if (exportSnapshot.activeTimeRange) searchMeta.activeTimeRange = { ...exportSnapshot.activeTimeRange };
     }
     if (jsonFieldsSet.has('visitCount') && (snap.visitCount > 0 || exportSnapshot.visitCountRange)) {
         searchMeta.visitCount = snap.visitCount;
@@ -7066,6 +7124,21 @@ async function handleSearchExportAction(actionType) {
         const context = await collectBookmarkExportTargetContext(null, { needTempItems });
         if (!context) return;
         context.exportSnapshot ||= getSearchExportSnapshot();
+        const exportIncludesStats = actionType !== 'create-special'
+            && !((actionType === 'copy-json' || actionType === 'export-json') && getSearchExportJsonMode() === 'native');
+        const verifyStatistics = async () => {
+            if (!exportIncludesStats || !window.TimeTrackingClient) return;
+            const [current, visits] = await Promise.all([
+                window.TimeTrackingClient.command({ command: 'read', revision: context.exportSnapshot.timeRevision }),
+                window.SearchIndexDb?.getBookmarkVisitMeta?.()
+            ]);
+            if (current.revision !== context.exportSnapshot.timeRevision || (visits?.savedAt || 0) !== (context.exportSnapshot.visitRevision || 0)) {
+                window.TimeTrackingClient.release();
+                window.dispatchEvent(new CustomEvent('canvas-history-stats-updated'));
+                throw new Error(isZh ? '统计已变化，已刷新搜索，请重新导出。' : 'Statistics changed. Search refreshed; please export again.');
+            }
+        };
+        await verifyStatistics();
         if (!context.visualRows.length || (needTempItems && !context.tempItems.length)) {
             showCanvasToastSafe(isZh ? '没有可用的搜索结果' : 'No available search results', 'warning', 1800);
             return;
@@ -7142,6 +7215,7 @@ async function handleSearchExportAction(actionType) {
         if (actionType === 'copy-json' || actionType === 'export-json') {
             showCanvasToastSafe(isZh ? '正在整理 JSON…' : 'Preparing JSON…', 'info', 1200);
             const protocolObj = await buildSearchExportJsonProtocol(context);
+            await verifyStatistics();
             const jsonText = JSON.stringify(protocolObj, null, 2);
             const isRich = getSearchExportJsonMode() === 'rich';
             hideSearchExportConfigPopover();
@@ -7242,6 +7316,9 @@ async function handleSearchExportAction(actionType) {
                 );
             }
         }
+    } catch (error) {
+        const isZh = (typeof currentLang !== 'undefined' ? currentLang : 'zh_CN') === 'zh_CN';
+        showCanvasToastSafe(error?.message || (isZh ? '导出操作未完成' : 'Export failed'), 'warning', 2600);
     } finally {
         isSearchExportActionInProgress = false;
     }
@@ -11432,7 +11509,7 @@ function initSearchEvents() {
                 const panel = typeof getSearchResultsPanel === 'function' ? getSearchResultsPanel() : null;
                 const isPanelVisible = panel && panel.classList.contains('visible');
                 // 当历史统计更新后，若当前正打开着面板且处于书签搜索模式，平滑重刷打分与排名（包含普通搜索及 @热度/@最近 排序）
-                if (currentMode === 'bookmark' && (currentQuery || (window.CanvasSearchFilters && window.CanvasSearchFilters.active())) && isPanelVisible) {
+                if (currentMode === 'bookmark' && (currentQuery || searchUiState.areaSearchScope || (window.CanvasSearchFilters && window.CanvasSearchFilters.active())) && isPanelVisible) {
                     if (searchUiState && searchUiState._awaitingHistoryStatsRender) {
                         return;
                     }
@@ -11594,7 +11671,7 @@ function initSearchEvents() {
     if (!document.documentElement.hasAttribute('data-search-helper-link-bound')) {
         document.addEventListener('mousedown', (e) => {
             if (!e || !e.target || typeof e.target.closest !== 'function') return;
-            const link = e.target.closest('.search-helper-tag-link, .search-helper-note-link, .search-helper-recent-link, .search-helper-time-link, .search-helper-click-link, .search-helper-hot-link, .search-helper-create-link, .search-helper-history-link');
+            const link = e.target.closest('.search-helper-tag-link, .search-helper-note-link, .search-helper-recent-link, .search-helper-time-link, .search-helper-click-link, .search-helper-hot-link, .search-helper-create-link, .search-helper-history-link, .search-helper-wake-link, .search-helper-duration-link');
             if (link) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -11611,6 +11688,8 @@ function initSearchEvents() {
                     else if (link.classList.contains('search-helper-create-link') || link.classList.contains('search-helper-history-link')) helperQuery = (getCurrentLangSafe() === 'zh_CN' ? '@创建' : '@create');
                     else if (link.classList.contains('search-helper-recent-link') || link.classList.contains('search-helper-time-link')) helperQuery = (getCurrentLangSafe() === 'zh_CN' ? '@最近' : '@recent');
                     else if (link.classList.contains('search-helper-hot-link') || link.classList.contains('search-helper-click-link')) helperQuery = (getCurrentLangSafe() === 'zh_CN' ? '@热度' : '@hot');
+                    else if (link.classList.contains('search-helper-wake-link')) helperQuery = (getCurrentLangSafe() === 'zh_CN' ? '@唤醒' : '@wakes');
+                    else if (link.classList.contains('search-helper-duration-link')) helperQuery = (getCurrentLangSafe() === 'zh_CN' ? '@时长' : '@duration');
                     else helperQuery = '#';
                 }
                 const input = document.getElementById('searchInput');
@@ -11636,7 +11715,7 @@ function initSearchEvents() {
 
         document.addEventListener('click', (e) => {
             if (!e || !e.target || typeof e.target.closest !== 'function') return;
-            const link = e.target.closest('.search-helper-tag-link, .search-helper-note-link, .search-helper-recent-link, .search-helper-time-link, .search-helper-click-link, .search-helper-hot-link, .search-helper-create-link, .search-helper-history-link');
+            const link = e.target.closest('.search-helper-tag-link, .search-helper-note-link, .search-helper-recent-link, .search-helper-time-link, .search-helper-click-link, .search-helper-hot-link, .search-helper-create-link, .search-helper-history-link, .search-helper-wake-link, .search-helper-duration-link');
             if (link) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -11718,8 +11797,8 @@ const SEARCH_MODES = [
         labelEn: 'Bookmark',
         icon: 'fa-bookmark',
         color: 'mode-color-blue',
-        desc: '标题、URL、文件夹、<a href="#" class="search-helper-tag-link" data-helper-query="#" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">#标签</a>、<a href="#" class="search-helper-note-link" data-helper-query="*" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">*笔记</a>、<a href="#" class="search-helper-recent-link search-helper-time-link" data-helper-query="@最近" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@最近</a>、<a href="#" class="search-helper-hot-link search-helper-click-link" data-helper-query="@热度" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@热度</a>、<a href="#" class="search-helper-create-link search-helper-history-link" data-helper-query="@创建" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@创建</a>',
-        descEn: 'Title, URL, Folders, <a href="#" class="search-helper-tag-link" data-helper-query="#" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">#Tags</a>, <a href="#" class="search-helper-note-link" data-helper-query="*" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">*Notes</a>, <a href="#" class="search-helper-recent-link search-helper-time-link" data-helper-query="@recent" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@recent</a>, <a href="#" class="search-helper-hot-link search-helper-click-link" data-helper-query="@hot" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@hot</a>, <a href="#" class="search-helper-create-link search-helper-history-link" data-helper-query="@create" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@create</a>'
+        desc: '标题、URL、文件夹、<a href="#" class="search-helper-tag-link" data-helper-query="#" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">#标签</a>、<a href="#" class="search-helper-note-link" data-helper-query="*" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">*笔记</a>、<a href="#" class="search-helper-recent-link search-helper-time-link" data-helper-query="@最近" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@最近</a>、<a href="#" class="search-helper-hot-link search-helper-click-link" data-helper-query="@热度" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@热度</a>、<a href="#" class="search-helper-duration-link" data-helper-query="@时长" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@时长</a>、<a href="#" class="search-helper-wake-link" data-helper-query="@唤醒" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@唤醒</a>、<a href="#" class="search-helper-create-link search-helper-history-link" data-helper-query="@创建" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@创建</a>',
+        descEn: 'Title, URL, Folders, <a href="#" class="search-helper-tag-link" data-helper-query="#" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">#Tags</a>, <a href="#" class="search-helper-note-link" data-helper-query="*" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">*Notes</a>, <a href="#" class="search-helper-recent-link search-helper-time-link" data-helper-query="@recent" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@recent</a>, <a href="#" class="search-helper-hot-link search-helper-click-link" data-helper-query="@hot" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@hot</a>, <a href="#" class="search-helper-duration-link" data-helper-query="@duration" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@duration</a>, <a href="#" class="search-helper-wake-link" data-helper-query="@wakes" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@wakes</a>, <a href="#" class="search-helper-create-link search-helper-history-link" data-helper-query="@create" style="color: var(--accent-blue, #0a84ff); text-decoration: underline; cursor: pointer;">@create</a>'
     },
     {
         key: 'structure',
@@ -12970,14 +13049,16 @@ function getSearchHintHelpContent() {
 function getBookmarkFilterHelpContent() {
     const isZh = getCurrentLangSafe() === 'zh_CN';
     const text = isZh
-        ? '标签/笔记：输入 # 浏览全部标签色块，输入 #标签 筛选打标书签；输入 * 浏览笔记，输入 *内容 检索书签笔记。最近/热度/创建：输入 @最近 按最近访问活跃时间倒序，输入 @热度 按历史访问频次排序，输入 @创建 按添加时间倒序。'
-        : 'Tags/Notes: Type # to browse tags, #tag to filter bookmarks; type * to browse notes, *content to search notes. Recent/Hot/Create: @recent sorts by active time, @hot sorts by visit frequency, @created sorts by creation date.';
+        ? '标签/笔记：输入 # 浏览全部标签色块，输入 #标签 筛选打标书签；输入 * 浏览笔记，输入 *内容 检索书签笔记。排行指令：输入 @最近 按最近访问倒序，@热度 按访问频次排序，@时长 按综合时长排序，@唤醒 按唤醒次数排序，@创建 按添加时间倒序。'
+        : 'Tags/Notes: Type # to browse tags, #tag to filter bookmarks; type * to browse notes, *content to search notes. Rank commands: @recent sorts by last visit, @hot by visits, @duration by composite time, @wakes by wake count, @created by creation date.';
     const rows = isZh
         ? [
             ['# 标签：', '输入 # 进入标签色块总览；输入 #标签名（如 #工作）快速过滤打标书签。'],
             ['* 笔记：', '输入 * 进入书签笔记总览；输入 *内容（如 *待办）即时检索书签备注与笔记。'],
             ['@最近：', '输入 @最近（或 @time / @recent），按书签最近访问活跃时间倒序排列。'],
             ['@热度：', '输入 @热度（或 @hot / @click），按书签历史访问频次由高到低排列。'],
+            ['@时长：', '输入 @时长（或 @活跃 / @duration / @active），按书签综合时长由高到低排列。'],
+            ['@唤醒：', '输入 @唤醒（或 @wakes / @wake），按书签唤醒次数由高到低排列。'],
             ['@创建：', '输入 @创建（或 @created），按书签初次添加收藏的时间倒序排列。']
         ]
         : [
@@ -12985,6 +13066,8 @@ function getBookmarkFilterHelpContent() {
             ['* Notes:', 'Type * to browse notes; type *content (e.g. *todo) to search bookmark notes.'],
             ['@recent:', 'Type @recent (or @time), sort bookmarks descending by last visited time.'],
             ['@hot:', 'Type @hot (or @click), sort bookmarks descending by visit frequency.'],
+            ['@duration:', 'Type @duration (or @active), sort bookmarks descending by tracked composite time.'],
+            ['@wakes:', 'Type @wakes (or @wake), sort bookmarks descending by wake count.'],
             ['@created:', 'Type @created, sort bookmarks descending by bookmark addition/creation date.']
         ];
     const html = rows.map(([label, value]) => `
@@ -17063,6 +17146,20 @@ function invalidateCanvasBookmarkVisitStatsCache() {
 /**
  * 获取书签的访问统计数据（使用纯净 WeakMap 缓存，不污染原始对象，0ms 响应且支持可靠失效）
  */
+function buildCanvasTrackingDetails(item, isZh) {
+    const stats = getCanvasBookmarkVisitStats(item?.rawItem || item);
+    const wakes = Number(item?.wakeCount ?? item?.header?.wakeCount ?? stats.wakeCount) || 0;
+    const duration = Number(item?.activeTimeMs ?? item?.header?.activeTimeMs ?? stats.activeTimeMs) || 0;
+    const state = window.CanvasSearchFilters?.state?.('bookmark');
+    const query = typeof searchUiState !== 'undefined' ? searchUiState.query : '';
+    const wakeMatch = isCanvasWakeSearchQuery(query) || state?.sort === 'wakeCount' || state?.tableSorters?.some(s => s.column === 'wakeCount') || (state?.wakes && state.wakes.preset !== 'all');
+    const timeMatch = isCanvasActiveTimeSearchQuery(query) || state?.sort === 'activeTime' || state?.tableSorters?.some(s => s.column === 'activeTime') || (state?.activeTime && state.activeTime.preset !== 'all');
+    const line = (key, label, value) => `<div class="search-result-tracking-row" data-metric="${key}">${escapeHtml(label)}: ${escapeHtml(value)}</div>`;
+    const wakeHtml = wakes || wakeMatch ? line('wakeCount', isZh ? '唤醒次数' : 'Wakes', String(wakes)) : '';
+    const timeHtml = duration || timeMatch ? line('activeTime', isZh ? '综合时长' : 'Composite time', formatCanvasTrackingTime(duration)) : '';
+    return { html: wakeHtml + timeHtml, entries: [{ type: 'wake', matched: wakeMatch, html: wakeHtml }, { type: 'activeTime', matched: timeMatch, html: timeHtml }] };
+}
+
 function getCanvasBookmarkVisitStats(item) {
     if (!item || typeof item !== 'object') {
         return { visitCount: 0, lastVisitTime: 0 };
@@ -17074,6 +17171,7 @@ function getCanvasBookmarkVisitStats(item) {
     if (window.HistoryStatsService && window.HistoryStatsService.isCacheReady()) {
         const stats = window.HistoryStatsService.getBookmarkStatsFromIndex(raw, window.CanvasSearchFilters?.countIndex?.() || null);
         const result = {
+            wakeCount: Number(stats?.wakeCount) || 0, activeTimeMs: Number(stats?.activeTimeMs) || 0, lastActiveTime: Number(stats?.lastActiveTime) || 0,
             visitCount: Number(stats && stats.visitCount) || 0,
             lastVisitTime: Number(stats && stats.lastVisitTime) || 0
         };
@@ -18871,6 +18969,7 @@ function buildCanvasBookmarkGroupModel(scoredPairs, options = {}) {
                 }
                 const folderStats = hss.computeFolderAggregatedStats(allLeaves, window.CanvasSearchFilters?.countIndex?.() || null);
                 g.header.visitCount = folderStats.totalVisits || 0;
+                g.header.wakeCount = folderStats.totalWakes || 0; g.header.activeTimeMs = folderStats.totalActiveTimeMs || 0;
                 if ((folderStats.lastVisitTime || 0) > g.header.lastVisitTime) {
                     g.header.lastVisitTime = folderStats.lastVisitTime || 0;
                 }
@@ -18890,13 +18989,15 @@ function buildCanvasBookmarkGroupModel(scoredPairs, options = {}) {
                 ? Number(primeChildPair.visitCount)
                 : (primeChild ? getCanvasBookmarkVisitStats(primeChild).visitCount : 0);
             g.header.visitCount = primeVisits;
+            const tracked = getCanvasBookmarkVisitStats(primeChild);
+            g.header.wakeCount = tracked.wakeCount || 0; g.header.activeTimeMs = tracked.activeTimeMs || 0;
         }
         const primeItem = (g.firstChild && g.firstChild.item) || (g.children[0] && g.children[0].item) || null;
         if (primeItem) {
             g.header.dateAdded = primeItem.dateAdded !== undefined ? primeItem.dateAdded : null;
             g.header.rawItem = primeItem.rawItem || primeItem;
         }
-        g.header.activeTime = Math.max(Number(g.header.dateAdded) || 0, Number(g.header.lastVisitTime) || 0);
+        g.header.activityTimestamp = Math.max(Number(g.header.dateAdded) || 0, Number(g.header.lastVisitTime) || 0);
     }
 
     groups.sort((a, b) => {
@@ -19121,9 +19222,10 @@ function buildCanvasBookmarkGroupedResultsFromModel(groups, options = {}) {
             children: g.children,
             groupModel: g,
             matchesCount: targetItems.length,
+            wakeCount: g.header.wakeCount || 0, activeTimeMs: g.header.activeTimeMs || 0, activeTime: g.header.activeTimeMs || 0,
             visitCount: g.header.visitCount || 0,
             lastVisitTime: g.header.lastVisitTime || 0,
-            activeTime: Math.max(Number(g.header.dateAdded) || 0, Number(g.header.lastVisitTime) || 0),
+            activityTimestamp: Math.max(Number(g.header.dateAdded) || 0, Number(g.header.lastVisitTime) || 0),
             dateAdded: g.header.dateAdded !== undefined ? g.header.dateAdded : (sortedTargetItems[0] ? sortedTargetItems[0].dateAdded : null)
         });
         results.push(headerItem);
@@ -20672,7 +20774,9 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
     const nextCanvasQuery = trimmedQuery.toLowerCase();
     searchUiState.query = trimmedQuery;
     const isRankQuery = (typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(trimmedQuery)) ||
-                        (typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(trimmedQuery));
+                        (typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(trimmedQuery)) ||
+                        (typeof isCanvasWakeSearchQuery === 'function' && isCanvasWakeSearchQuery(trimmedQuery)) ||
+                        (typeof isCanvasActiveTimeSearchQuery === 'function' && isCanvasActiveTimeSearchQuery(trimmedQuery));
     if (previousCanvasQuery !== nextCanvasQuery) {
         if (typeof exitCanvasSearchSelectionMode === 'function' && isCanvasSearchSelectionModeActive()) {
             exitCanvasSearchSelectionMode({ silent: true });
@@ -20726,7 +20830,7 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
     let sourceIndex = [];
     const mode = searchUiState.activeMode;
     const queryContext = createCanvasSearchQueryContext(trimmedQuery, mode);
-    const isHistoryStatsRelevant = isTimeSearch || isClickSearch || !!(window.CanvasSearchFilters && window.CanvasSearchFilters.needsStats());
+    const isHistoryStatsRelevant = (mode === 'bookmark' && !!window.TimeTrackingClient) || isTimeSearch || isClickSearch || !!(window.CanvasSearchFilters && window.CanvasSearchFilters.needsStats());
     if (!isHistoryStatsRelevant) searchUiState._awaitingHistoryStatsRender = false;
     if (mode === 'bookmark' && typeof window !== 'undefined' && window.HistoryStatsService &&
         typeof window.HistoryStatsService.isCacheReady === 'function' && window.HistoryStatsService.isCacheReady() &&
@@ -20763,7 +20867,7 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
                     const currentMode = searchUiState && searchUiState.activeMode;
                     const panel = typeof getSearchResultsPanel === 'function' ? getSearchResultsPanel() : null;
                     const isPanelVisible = panel && panel.classList.contains('visible');
-                    if (currentMode === 'bookmark' && (currentQuery || (window.CanvasSearchFilters && window.CanvasSearchFilters.active()))) {
+                    if (currentMode === 'bookmark' && (currentQuery || searchUiState.areaSearchScope || (window.CanvasSearchFilters && window.CanvasSearchFilters.active()))) {
                         if (window.HistoryStatsService && !window.HistoryStatsService.isCacheReady()) {
                             searchCanvasAndRender(currentQuery, { source: 'history-cache-fallback' });
                             return;
@@ -20806,6 +20910,22 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
             } catch (_) { }
             return;
         }
+    }
+    if (mode === 'bookmark' && window.TimeTrackingClient && typeof window.TimeTrackingClient.isFresh === 'function' &&
+        !window.TimeTrackingClient.isFresh(5000) && options.source !== 'history-cache' && options.source !== 'stats-update') {
+        const prevSig = window.TimeTrackingClient.signature;
+        (window.CanvasSearchFilters ? window.CanvasSearchFilters.prepareStats() : window.HistoryStatsService.ensureHistoryStatsIndex()).then(() => {
+            if (window.TimeTrackingClient.signature === prevSig) return;
+            if (typeof invalidateCanvasBookmarkVisitStatsCache === 'function') invalidateCanvasBookmarkVisitStatsCache();
+            if (searchUiState && searchUiState.domainIndexCache) searchUiState.domainIndexCache = null;
+            const currentQuery = String(searchUiState && searchUiState.query || '').trim();
+            const currentMode = searchUiState && searchUiState.activeMode;
+            const panel = typeof getSearchResultsPanel === 'function' ? getSearchResultsPanel() : null;
+            if (currentMode === 'bookmark' && panel && panel.classList.contains('visible') &&
+                (currentQuery || searchUiState.areaSearchScope || (window.CanvasSearchFilters && window.CanvasSearchFilters.active()))) {
+                searchCanvasAndRender(currentQuery, { source: 'history-cache', keepTagBrowseDetail: true, keepNoteBrowseDetail: true });
+            }
+        }).catch(() => { });
     }
     if (mode === 'bookmark' && isCanvasTagSearchQuery(trimmedQuery) &&
         typeof window !== 'undefined' && window.TagSystem &&
@@ -21075,6 +21195,14 @@ function _searchCanvasAndRenderImpl(query, options = {}) {
             continue;
         }
 
+        const trackingQuery = mode === 'bookmark' && typeof parseCanvasTrackingQuery === 'function' ? parseCanvasTrackingQuery(trimmedQuery) : null;
+        if (trackingQuery) {
+            const rawScore = trackingQuery.needle ? scoreCanvasSearchItem(item, trackingQuery.needle, { isGroupSearch: false, mode }) : 100;
+            if (rawScore === -Infinity) continue;
+            const stats = getCanvasBookmarkVisitStats(item);
+            scored.push({ item, s: rawScore + getCanvasScopePriorityForItem(item, fullscreenScope), rawScore, ...stats });
+            continue;
+        }
         // Click search: all bookmark items qualify if root, or score by needle if provided
         if (mode === 'bookmark' && isClickSearch) {
             const clickNeedle = getCanvasClickSearchNeedle(trimmedQuery);
@@ -21600,6 +21728,8 @@ function isDomainSearchItemMatched(domain, item, query, detailInput = null, note
     const noteDetail = noteDetailInput && noteDetailInput.active === true ? noteDetailInput : null;
     if (!q) return true;
 
+    const tracking = typeof parseCanvasTrackingQuery === 'function' ? parseCanvasTrackingQuery(q) : null;
+    if (tracking) return !tracking.needle || isDomainSearchItemMatched(domain, item, tracking.needle, detail, noteDetail);
     if (typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(q)) {
         const needle = getCanvasClickSearchNeedle(q);
         if (!needle) return true;
@@ -21861,7 +21991,7 @@ function ensureDomainCacheForQuery(query, scopeInput = null) {
             let latestTimestamp = 0;
             let latestActiveTimestamp = 0;
             let latestVisitTime = 0;
-            let domainTotalVisits = 0;
+            let domainTotalVisits = 0, domainWakes = 0, domainActiveTime = 0;
             if (Array.isArray(targetItems) && targetItems.length) {
                 const seenCanonical = new Set();
                 const normalizeFn = (typeof window !== 'undefined' && window.HistoryStatsService && typeof window.HistoryStatsService.normalizeHistoryUrl === 'function')
@@ -21884,6 +22014,7 @@ function ensureDomainCacheForQuery(query, scopeInput = null) {
                         if (cUrl && !seenCanonical.has(cUrl)) {
                             seenCanonical.add(cUrl);
                             domainTotalVisits += (vStats && Number(vStats.visitCount)) || 0;
+                            domainWakes += vStats?.wakeCount || 0; domainActiveTime += vStats?.activeTimeMs || 0;
                         }
                     }
                 }
@@ -21894,7 +22025,7 @@ function ensureDomainCacheForQuery(query, scopeInput = null) {
                 domain: entry.domain,
                 title: entry.domain,
                 dateAdded: latestTimestamp,
-                activeTime: latestActiveTimestamp,
+                activityTimestamp: latestActiveTimestamp,
                 lastVisitTime: latestVisitTime,
                 count: useMatchedStats ? matchedCount : totalCount,
                 subdomainCount: useMatchedStats ? matchedSubdomainCount : totalSubdomainCount,
@@ -21911,6 +22042,7 @@ function ensureDomainCacheForQuery(query, scopeInput = null) {
                 subdomains: subdomains,
                 allSubdomains: allSubdomains,
                 matchesCount: targetItems.length,
+                wakeCount: domainWakes, activeTimeMs: domainActiveTime, activeTime: domainActiveTime,
                 visitCount: domainTotalVisits
             };
         });
@@ -23484,6 +23616,8 @@ function resetSavedTabulatorColumnOrder(mode) {
 function getCanvasTabulatorPromotedField() {
     if (searchUiState.activeMode !== 'bookmark') return null;
     const query = searchUiState.query || document.getElementById('searchInput')?.value || '';
+    if (typeof isCanvasWakeSearchQuery === 'function' && isCanvasWakeSearchQuery(query)) return 'wakeCount';
+    if (typeof isCanvasActiveTimeSearchQuery === 'function' && isCanvasActiveTimeSearchQuery(query)) return 'activeTime';
     if (typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(query)) return 'lastVisitTime';
     if (typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(query)) return 'visitCount';
     if (typeof isCanvasHistorySearchQuery === 'function' && isCanvasHistorySearchQuery(query)) return 'dateAdded';
@@ -23497,6 +23631,19 @@ function getCanvasTabulatorPromotedField() {
  */
 function applyTabulatorColumnOrder(cols, mode) {
     if (!Array.isArray(cols) || cols.length <= 1) return cols;
+    if (typeof formatCanvasTrackingTime === 'function' && cols.some(col => col.field === 'visitCount') && !cols.some(col => col.field === 'wakeCount')) {
+        const isZh = getCurrentLangSafe() === 'zh_CN';
+        const widths = getSavedTabulatorColumnWidths(mode);
+        const trackingColumns = ['wakeCount', 'activeTime'].map(field => ({
+            title: window.CanvasSearchFilters?.metricLabel?.(field === 'wakeCount' ? 'wakes' : 'activeTime') || (field === 'wakeCount' ? (isZh ? '唤醒次数' : 'Wakes') : (isZh ? '综合时长' : 'Composite time')),
+            field, width: widths[field] || (field === 'wakeCount' ? 90 : 95), minWidth: 75, resizable: true,
+            headerSort: true, headerSortTristate: true, headerSortStartingDir: 'desc',
+            sorter(a, b, aRow, bRow, column, dir) { if (!a !== !b) return !a ? (dir === 'asc' ? 1 : -1) : (dir === 'asc' ? -1 : 1); return a - b; },
+            formatter: cell => field === 'wakeCount' ? String(Number(cell.getValue()) || 0) : formatCanvasTrackingTime(Number(cell.getValue()) || 0, true),
+            tooltip: cell => field === 'activeTime' ? formatCanvasTrackingTime(Number(cell.getValue()) || 0) : String(Number(cell.getValue()) || 0)
+        }));
+        cols = cols.slice(); cols.splice(cols.findIndex(col => col.field === 'visitCount') + 1, 0, ...trackingColumns);
+    }
     const saved = getSavedTabulatorColumnOrder(mode);
     let orderedCols = cols;
 
@@ -24533,7 +24680,7 @@ function buildCanvasTabulatorData(results, query, options = {}) {
                 } catch (_) {}
             }
             const lastVisitTimeText = formatCanvasLastVisitTime(latestVisitTime);
-            const activeTime = Math.max(latestTimestamp, latestVisitTime);
+            const activityTimestamp = Math.max(latestTimestamp, latestVisitTime);
 
             const typeLabel = groupLevel === 'root' ? (isZh ? '主域名' : 'Root Domain') : (isZh ? '子域名' : 'Subdomain');
             const visitCount = Number(item.visitCount !== undefined ? item.visitCount : ((item.rawItem && item.rawItem.visitCount) !== undefined ? item.rawItem.visitCount : 0)) || 0;
@@ -24559,7 +24706,8 @@ function buildCanvasTabulatorData(results, query, options = {}) {
                 dateAddedText,
                 lastVisitTime: latestVisitTime,
                 lastVisitTimeText,
-                activeTime,
+                activityTimestamp,
+                wakeCount: Number(item.wakeCount) || 0, activeTime: Number(item.activeTimeMs) || 0, activeTimeMs: Number(item.activeTimeMs) || 0,
                 visitCount,
                 type: 'domain-group',
                 typeLabel,
@@ -24819,8 +24967,8 @@ function buildCanvasTabulatorData(results, query, options = {}) {
                 ? Number(item.header.lastVisitTime)
                 : visitStats.lastVisitTime;
         const lastVisitTimeText = formatCanvasLastVisitTime(lastVisitTime);
-        const activeTime = (item.activeTime !== undefined)
-            ? Number(item.activeTime)
+        const activityTimestamp = (item.activityTimestamp !== undefined)
+            ? Number(item.activityTimestamp)
             : ((typeof getBookmarkActiveTimestamp === 'function')
                 ? getBookmarkActiveTimestamp(item.rawItem || item)
                 : Math.max(creationInfo.timestamp, lastVisitTime));
@@ -24843,7 +24991,10 @@ function buildCanvasTabulatorData(results, query, options = {}) {
             contentNewestCreated: Number(item.contentNewestCreated) || 0,
             lastVisitTime,
             lastVisitTimeText,
-            activeTime,
+            activityTimestamp,
+            wakeCount: Number(item.wakeCount ?? item.header?.wakeCount ?? visitStats.wakeCount) || 0,
+            activeTime: Number(item.activeTimeMs ?? item.header?.activeTimeMs ?? visitStats.activeTimeMs) || 0,
+            activeTimeMs: Number(item.activeTimeMs ?? item.header?.activeTimeMs ?? visitStats.activeTimeMs) || 0,
             visitCount,
             type: isCardGroup ? 'group' : item.type,
             rawItem: item,
@@ -28422,7 +28573,7 @@ function renderCanvasSearchResults(results, options = {}) {
                 count: 0
             };
         }
-        const priorityOrder = customPriority || DETAILS_PREVIEW_PRIORITY_ORDER;
+        const priorityOrder = { ...(customPriority || DETAILS_PREVIEW_PRIORITY_ORDER), wake: -2, activeTime: -1 };
         // 网格模式信息预览只显示最高优先级的单项，优先顺序：tag > note > path > url > time
         const sorted = matched.slice().sort((a, b) => {
             const pA = (a.type && priorityOrder[a.type]) || 99;
@@ -28464,6 +28615,7 @@ function renderCanvasSearchResults(results, options = {}) {
         const isTimeQuery = typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(queryText);
         const isClickQuery = typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(queryText);
         const isHistoryQuery = typeof isCanvasHistorySearchQuery === 'function' && isCanvasHistorySearchQuery(queryText);
+        const trackingDetails = buildCanvasTrackingDetails(child, isZh);
         const childStats = getCanvasBookmarkVisitStats(child.rawItem || child);
         const childVisits = (child.visitCount !== undefined) ? Number(child.visitCount) : childStats.visitCount;
         const childLastVisit = (child.lastVisitTime !== undefined) ? Number(child.lastVisitTime) : childStats.lastVisitTime;
@@ -28490,6 +28642,7 @@ function renderCanvasSearchResults(results, options = {}) {
                     ? { time: 0, lastVisit: 1, tag: 2, note: 3, path: 4, url: 5, visit: 6 }
                     : null));
         const preview = buildMatchedDetailsPreviewHtml([
+            ...trackingDetails.entries,
             { type: 'visit', matched: isClickQuery && childVisits > 0, html: childVisitSnippetHtml },
             { type: 'lastVisit', matched: hasLastVisitMatch, html: childLastVisitSnippetHtml },
             { type: 'tag', matched: hasTagMatch, html: childTagMarkersHtml ? `<div class="canvas-bookmark-child-tags-row" style="margin-top:3px;">${childTagMarkersHtml}</div>` : '' },
@@ -28518,6 +28671,7 @@ function renderCanvasSearchResults(results, options = {}) {
         if (childCreationTimeHtml) childDetailsContentHtml += childCreationTimeHtml;
         if (childLastVisitSnippetHtml) childDetailsContentHtml += childLastVisitSnippetHtml;
         if (childVisitSnippetHtml) childDetailsContentHtml += childVisitSnippetHtml;
+        childDetailsContentHtml += trackingDetails.html;
         childDetailsContentHtml += urlHtml;
         if (childTagsHtml) childDetailsContentHtml += childTagsHtml;
         if (childNoteSnippetHtml) childDetailsContentHtml += childNoteSnippetHtml;
@@ -29395,7 +29549,9 @@ function renderCanvasSearchResults(results, options = {}) {
                         : (isHistoryQuery
                             ? { time: 0, lastVisit: 1, visit: 2, total: 3 }
                             : { time: 0, lastVisit: 1, visit: 2, total: 3 }));
+                const trackingDetails = buildCanvasTrackingDetails(item, isZh);
                 const domainPreview = buildMatchedDetailsPreviewHtml([
+                    ...trackingDetails.entries,
                     { type: 'visit', matched: isClickQuery && domainVisits > 0, html: previewVisitHtml },
                     { type: 'lastVisit', matched: isTimeQuery && domainLastVisitTs > 0, html: previewLastVisitHtml },
                     { type: 'time', matched: isHistoryQuery && domainDateAddedTs > 0, html: previewAddedHtml },
@@ -29470,6 +29626,7 @@ function renderCanvasSearchResults(results, options = {}) {
                     </div>
                 `);
 
+                infoRows.push(trackingDetails.html);
                 const domainDetailsExpanded = isBookmarkDetailsExpanded(domainGroupId);
                 const domainPreviewContextHtml = renderDetailsPreviewContextHtml(item, domainPreview, domainDetailsExpanded);
                 const domainInfoToggleHtml = `
@@ -29567,6 +29724,7 @@ function renderCanvasSearchResults(results, options = {}) {
                 const isClickQuery = typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(searchUiState.query);
                 const isTimeQuery = typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(searchUiState.query);
                 const isHistoryQuery = typeof isCanvasHistorySearchQuery === 'function' && isCanvasHistorySearchQuery(searchUiState.query);
+                const trackingDetails = buildCanvasTrackingDetails(item, isZh);
                 const groupStats = getCanvasBookmarkVisitStats(item.rawItem || item);
                 const groupVisits = Number(item.visitCount !== undefined ? item.visitCount : ((item.header && item.header.visitCount) !== undefined ? item.header.visitCount : ((item.rawItem && item.rawItem.visitCount) !== undefined ? item.rawItem.visitCount : groupStats.visitCount))) || 0;
                 const groupLastVisit = Number(item.lastVisitTime !== undefined ? item.lastVisitTime : ((item.header && item.header.lastVisitTime) !== undefined ? item.header.lastVisitTime : ((item.rawItem && item.rawItem.lastVisitTime) !== undefined ? item.rawItem.lastVisitTime : groupStats.lastVisitTime))) || 0;
@@ -29631,6 +29789,7 @@ function renderCanvasSearchResults(results, options = {}) {
                             ? { time: 0, lastVisit: 1, tag: 2, note: 3, path: 4, url: 5, visit: 6 }
                             : null));
                 const preview = buildMatchedDetailsPreviewHtml([
+                    ...trackingDetails.entries,
                     { type: 'visit', matched: isClickQuery && groupVisits > 0, html: groupVisitSnippetHtml },
                     { type: 'lastVisit', matched: hasLastVisitMatch, html: groupLastVisitSnippetHtml },
                     { type: 'tag', matched: hasTagMatch, html: tagsRowHtml },
@@ -29658,7 +29817,7 @@ function renderCanvasSearchResults(results, options = {}) {
                         ${parentPathHtml}
                         ${creationTimeHtml}
                         ${groupLastVisitSnippetHtml}
-                        ${groupVisitSnippetHtml}
+                        ${groupVisitSnippetHtml}${trackingDetails.html}
                         ${urlHtml}
                         ${tagsRowHtml}
                         ${noteSnippetHtml}
@@ -29937,7 +30096,8 @@ function renderCanvasSearchResults(results, options = {}) {
             const linkHtml = item.url ? `<div class="search-result-match search-result-link-row">${renderExternalLinkHtml(item.url)}</div>` : '';
             const itemNoteSnippetHtml = renderBookmarkResultNoteSnippet(item);
 
-            let detailsContentHtml = '';
+            const trackingDetails = buildCanvasTrackingDetails(item, isZh);
+            let detailsContentHtml = trackingDetails.html;
             const bookmarkLocationsHtml = renderCanvasBookmarkLocationsHtml(item, {
                 isZh,
                 compact: compactBookmarkToolbar,
@@ -29957,6 +30117,7 @@ function renderCanvasSearchResults(results, options = {}) {
             const hasNoteMatch = itemNoteSnippetHtml && itemNoteSnippetHtml.includes('<mark>');
 
             const preview = buildMatchedDetailsPreviewHtml([
+                ...trackingDetails.entries,
                 { type: 'tag', matched: hasTagMatch, html: tagsRowHtml },
                 { type: 'note', matched: hasNoteMatch, html: itemNoteSnippetHtml },
                 { type: 'path', matched: hasPathMatch, html: pathHtml },
@@ -30034,6 +30195,12 @@ function renderCanvasSearchResults(results, options = {}) {
             `;
         }
 
+        if (item.type === 'bookmark-item' && item.domainChild) {
+            const tracked = buildCanvasTrackingDetails(item, isZh);
+            const expanded = isBookmarkDetailsExpanded(item.id);
+            const preview = buildMatchedDetailsPreviewHtml(tracked.entries);
+            descHtml += `<div class="canvas-bookmark-details-row"><button type="button" class="canvas-bookmark-details-toggle" data-item-id="${escapeHtml(String(item.id))}" aria-expanded="${expanded}"><i class="fas fa-chevron-${expanded ? 'down' : 'right'}"></i> ${isZh ? '信息' : 'Info'}</button>${renderDetailsPreviewContextHtml(item, preview, expanded)}</div><div class="canvas-bookmark-details-collapsible" style="display:${expanded ? 'flex' : 'none'}; flex-direction:column">${tracked.html}</div>`;
+        }
         const extraClasses = [];
         if (item.type === 'bookmark-group') {
             extraClasses.push('bookmark-group');

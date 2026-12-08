@@ -1,7 +1,7 @@
 /* Search conditions are session-local. This module owns no bookmark/history data. */
 (function (global) {
     'use strict';
-    const defaults = () => ({ onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, contentOldest: { preset: 'all' }, contentNewest: { preset: 'all' }, sort: 'default', dir: 'desc' });
+    const defaults = () => ({ onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, wakes: { preset: 'all' }, activeTime: { preset: 'all' }, contentOldest: { preset: 'all' }, contentNewest: { preset: 'all' }, sort: 'default', dir: 'desc' });
     const states = new Map();
     let context = null;
     let popover = null;
@@ -34,7 +34,7 @@
     };
     const active = (key = mode()) => {
         const s = state(key);
-        return s.onlyPinned || (key === 'structure' && (s.contentOldest.preset !== 'all' || s.contentNewest.preset !== 'all')) || (key === 'bookmark' && (s.created.preset !== 'all' || s.visited.preset !== 'all' || s.counted.preset !== 'all' || s.sort !== 'default'));
+        return s.onlyPinned || (key === 'structure' && (s.contentOldest.preset !== 'all' || s.contentNewest.preset !== 'all')) || (key === 'bookmark' && (s.created.preset !== 'all' || s.visited.preset !== 'all' || s.counted.preset !== 'all' || s.wakes.preset !== 'all' || s.activeTime.preset !== 'all' || s.sort !== 'default'));
     };
     function parseDate(value) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return null;
@@ -66,11 +66,11 @@
         return { start: +start, end: +end };
     }
     const inRange = (value, bounds) => !bounds || (Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) >= bounds.start && Number(value) < bounds.end);
-    const signature = () => JSON.stringify([mode(), state(), ui().areaSearchScope && [ui().areaSearchScope.kind, ui().areaSearchScope.id, ui().areaSearchScope.copyId, ui().areaSearchScope.memberIds], context?.created, context?.visited, context?.counted, context?.contentOldest, context?.contentNewest, context?.browseRoot, revision]);
+    const signature = () => JSON.stringify([mode(), state(), ui().areaSearchScope && [ui().areaSearchScope.kind, ui().areaSearchScope.id, ui().areaSearchScope.copyId, ui().areaSearchScope.memberIds], context?.created, context?.visited, context?.counted, context?.wakes, context?.activeTime, context?.contentOldest, context?.contentNewest, context?.browseRoot, revision]);
     function needsStats() {
         if (context?.browseRoot) return false;
         const s = state('bookmark');
-        return mode() === 'bookmark' && (s.visited.preset !== 'all' || s.counted.preset !== 'all' || s.sort === 'visitCount' || s.sort === 'lastVisitTime' || s.tableSorters?.some(sorter => ['visitCount', 'lastVisitTime'].includes(sorter.column)));
+        return mode() === 'bookmark' && (s.visited.preset !== 'all' || s.counted.preset !== 'all' || s.wakes.preset !== 'all' || s.activeTime.preset !== 'all' || s.sort === 'wakeCount' || s.sort === 'activeTime' || s.sort === 'visitCount' || s.sort === 'lastVisitTime' || s.tableSorters?.some(sorter => ['visitCount', 'lastVisitTime', 'wakeCount', 'activeTime'].includes(sorter.column)));
     }
     function countRange(value, now = new Date()) {
         const dates = range(value, now);
@@ -88,19 +88,30 @@
         if (context?.browseRoot) return null;
         return mode() === 'bookmark' ? (context?.counted || countRange(state('bookmark').counted, context?.now)) : null;
     }
+    function metricOptions() {
+        return { counted: countBounds(), wakes: context?.wakes || countRange(state('bookmark').wakes, context?.now), activeTime: context?.activeTime || countRange(state('bookmark').activeTime, context?.now) };
+    }
     function countIndex() {
-        const bounds = countBounds();
-        return bounds ? global.HistoryStatsService?.getCachedVisitWindow(bounds) : null;
+        return global.HistoryStatsService?.getCachedMetrics?.(metricOptions()) || (countBounds() ? global.HistoryStatsService?.getCachedVisitWindow(countBounds()) : null);
     }
     function statsReady() {
-        return !countBounds() || !!countIndex();
+        const index = countIndex();
+        return (!countBounds() || !!index?.urlMap) && ((!global.TimeTrackingClient && !metricOptions().wakes && !metricOptions().activeTime) || !!index?.timeMap);
     }
     async function prepareStats() {
-        await global.HistoryStatsService.ensureHistoryStatsIndex();
-        const bounds = countBounds();
-        if (bounds) await global.HistoryStatsService.ensureVisitWindow(bounds);
+        if (global.HistoryStatsService.ensureMetrics) await global.HistoryStatsService.ensureMetrics(metricOptions());
+        else {
+            await global.HistoryStatsService.ensureHistoryStatsIndex();
+            if (countBounds()) await global.HistoryStatsService.ensureVisitWindow(countBounds());
+        }
+    }
+    function metricLabel(key) {
+        const label = key === 'wakes' ? t('唤醒次数', 'Wakes') : t('综合时长', 'Composite time');
+        const value = state('bookmark')[key];
+        return value.preset === 'all' ? label : `${label} · ${timeLabel(value)}`;
     }
     function statsErrorMessage(code, details) {
+        if (code === 'time-window-out-of-range' && details) return t(`所选追踪日期的明细已归档。最早可查询 ${new Date(details.earliest).toISOString().slice(0, 10)}；更早数据请选择累计。`, `Tracking daily detail has been archived. Earliest date: ${new Date(details.earliest).toISOString().slice(0, 10)}. Select Lifetime for older totals.`);
         if (code === 'visit-window-out-of-range' && details && Number.isFinite(details.earliest)) {
             const date = time => new Date(time).toISOString().slice(0, 10);
             return t(
@@ -121,7 +132,9 @@
             const isHot = typeof isCanvasClickSearchQuery === 'function' && isCanvasClickSearchQuery(trimmed);
             const isRecent = typeof isCanvasTimeSearchQuery === 'function' && isCanvasTimeSearchQuery(trimmed);
             const isCreated = typeof isCanvasHistorySearchQuery === 'function' && isCanvasHistorySearchQuery(trimmed);
-            if (isHot || isRecent || isCreated) {
+            const isWake = typeof isCanvasWakeSearchQuery === 'function' && isCanvasWakeSearchQuery(trimmed);
+            const isActive = typeof isCanvasActiveTimeSearchQuery === 'function' && isCanvasActiveTimeSearchQuery(trimmed);
+            if (isHot || isRecent || isCreated || isWake || isActive) {
                 if (!s.commandSort) {
                     s.savedSort = {
                         sort: s.sort,
@@ -131,7 +144,7 @@
                         tableField: s.tableField
                     };
                 }
-                s.sort = isHot ? 'visitCount' : isRecent ? 'lastVisitTime' : 'dateAdded';
+                s.sort = isWake ? 'wakeCount' : isActive ? 'activeTime' : isHot ? 'visitCount' : isRecent ? 'lastVisitTime' : 'dateAdded';
                 s.dir = 'desc';
                 s.commandSort = true;
                 s.manualSort = false;
@@ -164,7 +177,7 @@
                 (!tag?.active || (tag.kind === 'color' && !tag.showBookmarks))) ||
             (typeof isNoteBrowseRootQuery === 'function' && isNoteBrowseRootQuery(query) && !note?.active)
         );
-        context = { now, pins, scope, copies, browseRoot, created: range(s.created, now), visited: range(s.visited, now), counted: countRange(s.counted, now), contentOldest: range(s.contentOldest, now), contentNewest: range(s.contentNewest, now) };
+        context = { now, pins, scope, copies, browseRoot, created: range(s.created, now), visited: range(s.visited, now), counted: countRange(s.counted, now), wakes: countRange(s.wakes, now), activeTime: countRange(s.activeTime, now), contentOldest: range(s.contentOldest, now), contentNewest: range(s.contentNewest, now) };
         context.signature = signature();
         return context;
     }
@@ -216,10 +229,12 @@
                     if (!secPinned) continue;
                 }
                 if (!ctx.browseRoot && !inRange(item.dateAdded, ctx.created)) continue;
-                if (!ctx.browseRoot && (ctx.visited || ctx.counted)) {
+                if (!ctx.browseRoot && (ctx.visited || ctx.counted || ctx.wakes || ctx.activeTime)) {
                     const stats = getCanvasBookmarkVisitStats(item);
                     if (!inRange(stats.lastVisitTime, ctx.visited)) continue;
                     if (ctx.counted && !(Number(stats.visitCount) > 0)) continue;
+                    if (ctx.wakes && !(Number(stats.wakeCount) > 0)) continue;
+                    if (ctx.activeTime && !(Number(stats.activeTimeMs) > 0)) continue;
                 }
             }
             result.push(item);
@@ -253,7 +268,7 @@
     }
     function pruneTree(root, owner, payload = null, frozen = null) {
         const s = frozen?.state || state('bookmark');
-        if (!root || (s.created.preset === 'all' && s.visited.preset === 'all' && s.counted.preset === 'all')) return payload || root;
+        if (!root || (s.created.preset === 'all' && s.visited.preset === 'all' && s.counted.preset === 'all' && s.wakes.preset === 'all' && s.activeTime.preset === 'all')) return payload || root;
         const ctx = frozen?.context || context || begin(ui().query || '', 'system');
         const clones = new Map();
         const stack = [[root, false, payload]];
@@ -266,21 +281,23 @@
             }
             const children = (node.children || []).map(child => clones.get(child)).filter(Boolean);
             const candidate = Object.assign({}, node, { source: owner.source, sectionId: owner.sectionId, nodeType: node.url ? 'bookmark' : 'folder', rawItem: node });
-            const stats = ctx.visited || ctx.counted
-                ? (frozen && ctx.counted
+            const stats = ctx.visited || ctx.counted || ctx.wakes || ctx.activeTime
+                ? (frozen && (ctx.counted || ctx.wakes || ctx.activeTime)
                     ? global.HistoryStatsService.getBookmarkStatsFromIndex(candidate, ctx.countIndex)
                     : getCanvasBookmarkVisitStats(candidate))
                 : null;
             const match = inRange(node.dateAdded, ctx.created)
                 && (!ctx.visited || inRange(stats?.lastVisitTime, ctx.visited))
-                && (!ctx.counted || Number(stats?.visitCount) > 0);
+                && (!ctx.counted || Number(stats?.visitCount) > 0)
+                && (!ctx.wakes || Number(stats?.wakeCount) > 0)
+                && (!ctx.activeTime || Number(stats?.activeTimeMs) > 0);
             clones.set(node, node === root || match || children.length ? Object.assign({}, projected || node, { children }) : null);
         }
         return clones.get(root);
     }
     function prunePayload(payload, owner, frozen = null) {
         const s = frozen?.state || state('bookmark');
-        if (s.created.preset === 'all' && s.visited.preset === 'all' && s.counted.preset === 'all') return payload;
+        if (s.created.preset === 'all' && s.visited.preset === 'all' && s.counted.preset === 'all' && s.wakes.preset === 'all' && s.activeTime.preset === 'all') return payload;
         const canvas = typeof getActiveCanvasState === 'function' ? getActiveCanvasState() : global.CanvasModule?.CanvasState;
         const section = canvas?.tempSections?.find(section => String(section.id) === String(owner.sectionId));
         const stack = (section?.items || []).slice();
@@ -311,22 +328,22 @@
                 const timestamp = typeof getBookmarkItemCreationTime === 'function' ? getBookmarkItemCreationTime(item).timestamp : Number(item.dateAdded) || 0;
                 return timestamp || (typeof getItemOrFolderTimestamp === 'function' ? getItemOrFolderTimestamp(item) : 0);
             }
-            if (field === 'visitCount' || field === 'lastVisitTime') {
+            if (['visitCount', 'lastVisitTime', 'wakeCount', 'activeTime'].includes(field)) {
                 const stats = item[field] !== undefined ? item : getCanvasBookmarkVisitStats(item);
-                return Number(stats[field]) || 0;
+                return Number(field === 'activeTime' ? stats.activeTimeMs ?? stats.activeTime : stats[field]) || 0;
             }
             const row = rowFor(item);
             if (row) return row[field] ?? '';
             return item[field] ?? item.rawItem?.[field] ?? '';
         };
         for (const sorter of tableSort()) {
-            if (typeof compareCanvasSearchFieldValues === 'function' && !['dateAdded', 'lastVisitTime', 'visitCount'].includes(sorter.column)) {
+            if (typeof compareCanvasSearchFieldValues === 'function' && !['dateAdded', 'lastVisitTime', 'visitCount', 'wakeCount', 'activeTime'].includes(sorter.column)) {
                 const delta = compareCanvasSearchFieldValues(a, b, sorter.column, sorter.dir, rowFor(a), rowFor(b));
                 if (delta) return delta;
                 continue;
             }
             const av = value(a, sorter.column), bv = value(b, sorter.column);
-            if (sorter.column === 'dateAdded' || sorter.column === 'lastVisitTime') {
+            if (['dateAdded', 'lastVisitTime', 'wakeCount', 'activeTime'].includes(sorter.column)) {
                 if (!av && bv) return 1;
                 if (av && !bv) return -1;
             }
@@ -365,7 +382,7 @@
         }, 60);
     }
     const presets = () => [['all', t('全部', 'All')], ['7', t('近7天', '7 days')], ['30', t('近30天', '30 days')], ['90', t('近90天', '90 days')], ['custom', t('自定义', 'Custom')]];
-    const timeLabel = value => value.preset === 'custom' ? `${value.start} — ${value.end}` : (presets().find(p => p[0] === value.preset) || [])[1];
+    const timeLabel = value => value.preset === 'custom' ? `${value.start} — ${value.end}` : (presets().find(p => p[0] === value.preset) || [null, ({ today: t('今天', 'Today'), yesterday: t('昨天', 'Yesterday'), year: t('今年', 'This year') })[value.preset] || value.preset])[1];
     function conditions() {
         const s = state();
         const labels = [];
@@ -374,6 +391,7 @@
             if (s.created.preset !== 'all') labels.push(['created', `${t('创建', 'Created')}: ${timeLabel(s.created)}`]);
             if (s.visited.preset !== 'all') labels.push(['visited', `${t('最近访问', 'Last visited')}: ${timeLabel(s.visited)}`]);
             if (s.counted.preset !== 'all') labels.push(['counted', countLabel()]);
+            for (const key of ['wakes', 'activeTime']) if (s[key].preset !== 'all') labels.push([key, metricLabel(key)]);
         }
         if (mode() === 'structure') {
             if (s.contentOldest.preset !== 'all') labels.push(['contentOldest', `${t('最早内容', 'Oldest content')}: ${timeLabel(s.contentOldest)}`]);
@@ -483,13 +501,13 @@
             const activeId = edit ? 'custom' : value.preset;
             return `<fieldset class="canvas-search-filter-time"><legend id="filter-${key}-legend">${icon(glyph)} ${label}</legend><div class="canvas-search-filter-presets" role="radiogroup" aria-labelledby="filter-${key}-legend">${presets().map(([id, text]) => {
                 const checked = activeId === id;
-                return `<button type="button" role="radio" aria-checked="${checked}" tabindex="${checked ? '0' : '-1'}" class="canvas-temp-bubble-chip${checked ? ' active' : ''}" data-time-key="${key}" data-preset="${id}">${esc(key === 'counted' && id === 'all' ? t('累计', 'Lifetime') : text)}</button>`;
+                return `<button type="button" role="radio" aria-checked="${checked}" tabindex="${checked ? '0' : '-1'}" class="canvas-temp-bubble-chip${checked ? ' active' : ''}" data-time-key="${key}" data-preset="${id}">${esc(['counted', 'wakes', 'activeTime'].includes(key) && id === 'all' ? t('累计', 'Lifetime') : text)}</button>`;
             }).join('')}</div>${edit ? `<form class="canvas-search-filter-dates" data-time-form="${key}" aria-label="${label} ${t('自定义日期', 'custom dates')}" novalidate>
                 <div class="canvas-search-filter-date-fields">${dateEditor(key, 'start', value.start, draft.start)}${dateEditor(key, 'end', value.end, draft.end)}</div>
                 <p id="filter-${key}-error" role="alert" class="canvas-search-filter-error"></p><div class="canvas-search-filter-date-actions"><button class="canvas-temp-custom-confirm-btn" type="submit">${t('应用', 'Apply')}</button><button class="canvas-export-op-btn" type="button" data-filter-action="cancel">${t('取消', 'Cancel')}</button></div></form>` : value.preset === 'custom' ? `<p class="canvas-search-filter-date-summary">${esc(timeLabel(value))}</p>` : ''}</fieldset>`;
         };
         const timeHeading = `<div class="canvas-search-filter-section-title">${t('时间', 'Time')}</div>`;
-        const bookmarkBody = mode() === 'bookmark' ? `${timeHeading}${timeGroup('created', t('创建时间', 'Created'), 'calendar-plus')}${timeGroup('visited', t('最近访问', 'Last visited'), 'history')}${timeGroup('counted', t('访问次数', 'Visit count'), 'chart-bar')}` : mode() === 'structure' ? `${timeHeading}${timeGroup('contentOldest', t('最早内容创建', 'Oldest content created'), 'calendar-plus')}${timeGroup('contentNewest', t('最新内容创建', 'Newest content created'), 'calendar-check')}` : '';
+        const bookmarkBody = mode() === 'bookmark' ? `${timeHeading}${timeGroup('created', t('创建时间', 'Created'), 'calendar-plus')}${timeGroup('visited', t('最近访问', 'Last visited'), 'history')}${timeGroup('counted', t('访问次数', 'Visit count'), 'chart-bar')}${timeGroup('wakes', t('唤醒次数', 'Wakes'), 'bolt')}${timeGroup('activeTime', t('综合时长', 'Composite time'), 'clock')}` : mode() === 'structure' ? `${timeHeading}${timeGroup('contentOldest', t('最早内容创建', 'Oldest content created'), 'calendar-plus')}${timeGroup('contentNewest', t('最新内容创建', 'Newest content created'), 'calendar-check')}` : '';
         const directory = global.CanvasSidebarDirectory;
         const anchorOptions = (slots, kind) => (Array.isArray(slots) ? slots : []).map((slot, index) => {
             if (!slot) return '';
@@ -657,7 +675,7 @@
             renderPopover();
             if (key) popover.querySelector(`[data-time-key="${key}"][data-preset="custom"]`)?.focus();
         }
-        if (action === 'reset') { Object.assign(state(), { onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, contentOldest: { preset: 'all' }, contentNewest: { preset: 'all' } }); drafts.clear(); scopeDraft = null; changed(); renderPopover(); popover.querySelector('[data-filter-action="reset"]')?.focus(); }
+        if (action === 'reset') { Object.assign(state(), { onlyPinned: false, created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, wakes: { preset: 'all' }, activeTime: { preset: 'all' }, contentOldest: { preset: 'all' }, contentNewest: { preset: 'all' } }); drafts.clear(); scopeDraft = null; changed(); renderPopover(); popover.querySelector('[data-filter-action="reset"]')?.focus(); }
         if (action === 'help') {
             const help = popover.querySelector('#canvas-search-time-help');
             help.hidden = !help.hidden;
@@ -722,7 +740,7 @@
                 const first = sorters[0];
                 const s = state('bookmark');
                 const field = first && (first.field || (typeof first.column === 'string' ? first.column : first.column?.getField?.()));
-                const next = ['visitCount', 'lastVisitTime', 'dateAdded'].includes(field) ? field : first ? 'table' : 'default';
+                const next = ['visitCount', 'lastVisitTime', 'dateAdded', 'wakeCount', 'activeTime'].includes(field) ? field : first ? 'table' : 'default';
                 const descriptors = sorters.map(sorter => ({ column: sorter.field || (typeof sorter.column === 'string' ? sorter.column : sorter.column?.getField?.()), dir: sorter.dir })).filter(sorter => sorter.column);
                 if (JSON.stringify(tableSort()) === JSON.stringify(descriptors)) return;
                 s.tableSorters = descriptors.length ? descriptors : null;
@@ -775,5 +793,5 @@
     }, true);
     global.addEventListener('resize', reposition);
     global.addEventListener('scroll', reposition, true);
-    global.CanvasSearchFilters = { state, active, syncCommand, statsErrorMessage, reposition, countBounds, countIndex, statsReady, prepareStats, countLabel, countRange, range, inRange, signature, needsStats, begin, filterIndex, domainIndex, domainLocations, pruneTree, prunePayload, snapshot, locationAllowed, sortResults, compare, buttonHtml, chipsHtml, close, changed, scheduleRefresh, tableSort, syncTable, bindTable };
+    global.CanvasSearchFilters = { metricOptions, metricLabel, state, active, syncCommand, statsErrorMessage, reposition, countBounds, countIndex, statsReady, prepareStats, countLabel, countRange, range, inRange, signature, needsStats, begin, filterIndex, domainIndex, domainLocations, pruneTree, prunePayload, snapshot, locationAllowed, sortResults, compare, buttonHtml, chipsHtml, close, changed, scheduleRefresh, tableSort, syncTable, bindTable };
 })(window);

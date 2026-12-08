@@ -34,12 +34,12 @@ function fixture() {
 
 const waitFrame = () => new Promise(resolve => setTimeout(resolve, 60));
 
-test('three columns show creation, loading, and visit data for bookmarks and complete folders', async () => {
+test('five metric columns show creation, loading, and visit data for bookmarks and complete folders', async () => {
   const f = fixture();
   try {
     const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
     const headers = [...f.card.querySelectorAll('.canvas-info-metrics-header .canvas-info-metrics-columns > span')].map(el => el.firstChild.textContent);
-    assert.deepEqual(headers, ['创建时间', '最近访问', '访问次数', '书签树']);
+    assert.deepEqual(headers, ['创建时间', '最近访问', '访问次数', '唤醒次数', '综合时长', '书签树']);
     const row = f.card.querySelector('[data-node-id="one"]');
     assert.equal(row.querySelector('.canvas-info-metric-created .canvas-info-metric-value').textContent, '2025-01-02');
     assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '…');
@@ -158,7 +158,7 @@ test('time settings highlight dates without filtering the tree and use windowed 
     f.folder.children[0].dateAdded = now;
     let windowBounds;
     const periodIndex = { urlMap: new f.window.Map() };
-    f.window.HistoryStatsService.ensureVisitWindow = async bounds => { windowBounds = bounds; return periodIndex; };
+    f.window.HistoryStatsService.ensureMetrics = async options => { windowBounds = options.counted; return periodIndex; };
     f.window.HistoryStatsService.getBookmarkStatsFromIndex = (node, index) => ({ visitCount: index === periodIndex ? 7 : 30, lastVisitTime: now });
     const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
     f.resolve();
@@ -184,7 +184,7 @@ test('time settings highlight dates without filtering the tree and use windowed 
     assert.ok(visits.classList.contains('is-count-match'));
     assert.equal(windowBounds.end - windowBounds.start, 7 * 86400000);
     assert.ok(f.card.querySelector('[data-node-id="folder"]'));
-    f.window.HistoryStatsService.ensureVisitWindow = async () => { throw new Error('visit-window-out-of-range'); };
+    f.window.HistoryStatsService.ensureMetrics = async () => { throw new Error('visit-window-out-of-range'); };
     settings[2].querySelector('[data-preset="90"]').click();
     await waitFrame();
     assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '—');
@@ -284,7 +284,7 @@ test('settings explain column editing and emphasize visit counts at a chosen thr
     const marked = id => f.card.querySelector(`[data-node-id="${id}"] .canvas-info-metric-visits`).classList.contains('is-count-match');
     for (const id of ['folder', 'one', 'two', 'three', 'four', 'five', 'six']) assert.ok(marked(id), id);
     for (const id of ['seven', 'zero']) assert.ok(!marked(id), id);
-    assert.match(f.card.querySelector('[data-node-id="six"] .canvas-info-metric-visits .canvas-info-metric-label').textContent, /达到 6 次/);
+    assert.match(f.card.querySelector('[data-node-id="six"] .canvas-info-metric-visits .canvas-info-metric-label').textContent, /访问次数 ≥ 6/);
     currentThreshold.value = '0';
     currentThreshold.dispatchEvent(new f.window.Event('change', { bubbles: true }));
     assert.equal(currentThreshold.getAttribute('aria-invalid'), 'true');
@@ -368,19 +368,19 @@ test('older added levels gain a color scale without changing thresholds or custo
   } finally { f.dom.window.close(); }
 });
 
-test('all four columns can be reordered and resized with a persistent shared layout', () => {
+test('all six columns can be reordered and resized with a persistent shared layout', () => {
   const f = fixture();
   try {
     let cleanup = f.window.CanvasInfoMetrics.attach(f.card);
     const treeHeader = f.card.querySelector('.canvas-info-metrics-header .canvas-info-metric-tree');
     treeHeader.querySelector('.canvas-info-column-move').click();
     treeHeader.querySelector('.canvas-info-column-resize').dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '3');
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '5');
     assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-width'), '370px');
-    assert.equal(f.card.style.getPropertyValue('--canvas-info-after-width'), '72px');
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-after-width'), '84px');
     cleanup();
     cleanup = f.window.CanvasInfoMetrics.attach(f.card);
-    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '3');
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '5');
     assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-width'), '370px');
     cleanup();
   } finally { f.dom.window.close(); }
@@ -404,10 +404,10 @@ test('column drag and resize continue through the overview event boundary', () =
     visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 120, bubbles: true }));
     assert.ok(tree.classList.contains('is-dragging'));
     assert.ok(!headers.querySelector('.canvas-info-column-drop-marker').hidden);
-    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '4');
+    assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '6');
     visited.dispatchEvent(new f.window.MouseEvent('pointerup', { clientX: 120, bubbles: true }));
     assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-position'), '2');
-    assert.deepEqual([...headers.querySelectorAll('[data-column]')].map(el => el.dataset.column), ['created', 'tree', 'visited', 'visits']);
+    assert.deepEqual([...headers.querySelectorAll('[data-column]')].map(el => el.dataset.column), ['created', 'tree', 'visited', 'visits', 'wakes', 'activeTime']);
     tree.dispatchEvent(new f.window.MouseEvent('pointerdown', { button: 0, clientX: 300, bubbles: true, cancelable: true }));
     visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 500, bubbles: true }));
     f.window.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -418,6 +418,49 @@ test('column drag and resize continue through the overview event boundary', () =
     visited.dispatchEvent(new f.window.MouseEvent('pointermove', { clientX: 350, bubbles: true }));
     visited.dispatchEvent(new f.window.MouseEvent('pointerup', { clientX: 350, bubbles: true }));
     assert.equal(f.card.style.getPropertyValue('--canvas-info-tree-width'), '410px');
+    cleanup();
+  } finally { f.dom.window.close(); }
+});
+
+test('out-of-range visit window isolates visits while preserving wakes/time, target label, and stale reset refresh', async () => {
+  const f = fixture();
+  try {
+    let resetDone = false;
+    f.window.HistoryStatsService.formatActiveTime = ms => ms > 0 ? '25m' : '—';
+    f.window.HistoryStatsService.ensureMetrics = async (opts = {}) => {
+      if (opts.counted) throw new Error('visit-window-out-of-range');
+      return { urlMap: new f.window.Map(), timeMap: new f.window.Map() };
+    };
+    f.window.HistoryStatsService.getBookmarkStatsFromIndex = () => ({
+      visitCount: resetDone ? 0 : 12,
+      lastVisitTime: resetDone ? 0 : 1735862400000,
+      wakeCount: 15,
+      activeTimeMs: 1500000
+    });
+    const cleanup = f.window.CanvasInfoMetrics.attach(f.card);
+    f.resolve();
+    await waitFrame();
+    const settings = f.card.querySelectorAll('.canvas-info-settings-panel > fieldset');
+    const highlightSelect = f.card.querySelector('.canvas-info-settings select[aria-label="高亮指标"]');
+    highlightSelect.value = 'wakes';
+    highlightSelect.dispatchEvent(new f.window.Event('change', { bubbles: true }));
+    settings[2].querySelector('[data-preset="90"]').click(); // counted -> throws out-of-range
+    settings[3].querySelector('[data-preset="7"]').click();  // wakes -> valid!
+    await waitFrame();
+    const row = f.card.querySelector('[data-node-id="one"]');
+    assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '—', 'out-of-range visits shows unavailable');
+    assert.equal(row.querySelector('.canvas-info-metric-wakes .canvas-info-metric-value').textContent, '15', 'valid wakes window remains visible');
+    assert.match(row.querySelector('.canvas-info-metric-wakes .canvas-info-metric-label').textContent, /^唤醒次数（唤醒次数 ≥ 10）：$/, 'highlight label uses selected target');
+
+    // Simulate resetVisitStats setting isCacheReady() -> false and dispatching update event
+    settings[2].querySelector('[data-preset="all"]').click();
+    await waitFrame();
+    assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '12');
+    resetDone = true;
+    f.window.HistoryStatsService.isCacheReady = () => false;
+    f.window.dispatchEvent(new f.window.CustomEvent('canvas-history-stats-updated'));
+    await waitFrame();
+    assert.equal(row.querySelector('.canvas-info-metric-visits .canvas-info-metric-value').textContent, '—', 'reset refreshes open overview even when isCacheReady is false');
     cleanup();
   } finally { f.dom.window.close(); }
 });
