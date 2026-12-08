@@ -12,9 +12,39 @@
     let liveRefreshing = false;
     let recordSource = null, savedRecords = new Map(), savedSummaries = new Map(), summaryKey = '';
 
+    async function legacyLiveSessions(next) {
+        if (next.settings?.enabled === false || !next.activeTabs) return [];
+        const sessionStore = api()?.storage?.session;
+        if (!sessionStore?.get) return null;
+        try {
+            const journal = (await sessionStore.get('bcs_active_tracking_sessions')).bcs_active_tracking_sessions;
+            if (!journal?.sessions || !journal?.tabs || !journal?.pending) return null;
+            const snapshot = structuredClone(journal);
+            (await getCore()).settle(snapshot, Number.isFinite(next.now) ? next.now : Date.now());
+            const tabsByUrl = new Map();
+            for (const tab of Object.values(snapshot.tabs)) {
+                if (!tab.canonicalUrl) continue;
+                if (!tabsByUrl.has(tab.canonicalUrl)) tabsByUrl.set(tab.canonicalUrl, []);
+                tabsByUrl.get(tab.canonicalUrl).push({ id: tab.id, windowId: tab.windowId, active: !!tab.active });
+            }
+            const sessions = Object.entries(snapshot.sessions).filter(([url]) => tabsByUrl.has(url)).map(([url, session]) => ({
+                canonicalUrl: url, state: snapshot.referencesSuspended ? 'FROZEN' : session.state,
+                startedAt: session.startedAt || session.stateSince || next.now,
+                stateSince: session.stateSince || next.now, admitted: !!session.admitted,
+                provisional: session.provisional, tabs: tabsByUrl.get(url) || []
+            }));
+            return sessions.length ? sessions : null;
+        } catch (_) { return null; }
+    }
+
     async function readOverview() {
         if (!overviewLoading) overviewLoading = (async () => {
             const next = await client().command({ command: 'overview', overviewToken: overview?.overviewToken });
+            if (!Array.isArray(next.activeSessions)) {
+                const sessions = await legacyLiveSessions(next);
+                next.activeSessions = sessions || [];
+                next.legacyLiveUnavailable = sessions === null;
+            }
             overview = { ...next, records: next.records ?? overview?.records ?? [],
                 missingCount: next.missingCount ?? overview?.missingCount ?? 0 };
             return overview;
@@ -1281,7 +1311,9 @@
         tbody.replaceChildren();
         if (!liveRows.length) {
             const tr = node('tr', '', tbody, 'info-manage-empty-row');
-            const td = node('td', overview?.settings?.enabled === false
+            const td = node('td', overview?.legacyLiveUnavailable
+                ? t('当前后台版本无法提供追踪明细，请重新加载扩展后查看。', 'The current background version cannot provide tracking details. Reload the extension to view them.')
+                : overview?.settings?.enabled === false
                 ? t('时间追踪已暂停', 'Time tracking is paused')
                 : t('暂无正在追踪的书签标签页', 'No bookmarked tabs currently being tracked'), tr);
             td.colSpan = 5;

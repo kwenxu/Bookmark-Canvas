@@ -35,6 +35,7 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     bcs_time_tracking_blocked: { domains: [], folders: [], bookmarks: [] }
   };
   let backgroundUnsupported = false;
+  let legacyOverview = false, sessionReads = 0, legacyJournal = null;
   let reminderState = { enabled: true, intervalMonths: 6, initializedAt: now - 86400000, lastAcknowledgedAt: null, nextDueAt: now + 86400000 };
   const downloads = [];
   let tick;
@@ -94,6 +95,7 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     },
     storage: {
       onChanged: { addListener: fn => storageListeners.push(fn) },
+      session: { get: async k => { sessionReads++; return { [k]: structuredClone(legacyJournal) }; } },
       local: {
         get: async (k) => (typeof k === 'string' ? { [k]: storage[k] } : storage),
         set: async (obj) => { Object.assign(storage, structuredClone(obj)); }
@@ -147,6 +149,7 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
               tabs: [{ id: 77, windowId: 1, active: true }, { id: 78, windowId: 1, active: false }]
             }]
           };
+          if (legacyOverview) delete result.activeSessions;
           if (msg.overviewToken === result.overviewToken) result.records = null;
           return result;
         }
@@ -230,6 +233,20 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     assert.match(liveRow.textContent, /×2/);
     liveRow.click();
     assert.equal(activatedTabs[0].id, 77);
+    assert.equal(sessionReads, 0, 'modern background does not read the compatibility journal');
+
+    legacyOverview = true;
+    legacyJournal = { sessions: { 'github.com/a': { state: 'VISIBLE', stateSince: now - 10000, anchor: now - 10000,
+      startedAt: now - 10000, admitted: true, provisional: {} } }, pending: {},
+      tabs: { 77: { id: 77, windowId: 1, active: true, canonicalUrl: 'github.com/a' } } };
+    await tick();
+    assert.match(modal.querySelector('.info-manage-live-row').textContent, /Alpha Repo/, 'old background renders journal sessions');
+    assert.match(modal.querySelector('.info-manage-live-row').textContent, /可见/);
+    legacyJournal = null;
+    await tick();
+    assert.match(modal.querySelector('[data-role="live-tbody"]').textContent, /后台版本无法提供追踪明细/, 'unavailable legacy journal is not reported as no tracking');
+    legacyOverview = false;
+    await tick();
 
     const initialItem = modal.querySelector('.info-ranking-item');
     const beforeSummary = summarizeCalls;

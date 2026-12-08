@@ -103,10 +103,15 @@ test('worker event accounting, unified bookmark references, cleanup, recovery an
  assert.equal(f.counters.treeReads,beforeLayout.treeReads,'layout does not read the permanent tree');
  assert.equal(f.counters.sessionWrites,beforeLayout.sessionWrites,'layout never pauses or journals tracking');
  assert.equal(f.reads.length,readsBeforeLayout,'layout does not read section storage');
+ f.tabs.set(2,{id:2,windowId:1,active:false,url:'https://new.test/'});
+ await f.emit(f.api.tabs.onCreated,f.tabs.get(2));
+ assert.equal((await f.message('overview')).activeSessions.some(s=>s.canonicalUrl==='new.test'),false,'an unsaved open page is not tracked');
  const oldCanvas=f.local['bcs:canvas'];
  f.local['bcs:canvas']={nodes:[...oldCanvas.nodes,{id:'new',type:'file',file:'临时栏目/new.json'}]};
  f.local['bcs:section:new']={items:[{type:'bookmark',url:'https://new.test/'}]};
  await f.emit(f.api.storage.onChanged,{'bcs:canvas':{oldValue:oldCanvas,newValue:f.local['bcs:canvas']}},'local');
+ assert.equal((await f.message('overview')).activeSessions.some(s=>s.canonicalUrl==='new.test'),true,'adding an already open page to a temporary section starts tracking');
+ f.tabs.delete(2); await f.emit(f.api.tabs.onRemoved,2);
  assert.deepEqual(f.reads.slice(readsBeforeLayout),[['bcs:section:new']],'only an added shard is read');
  assert.equal(f.counters.treeReads,beforeLayout.treeReads,'adding a section reuses the permanent URL set');
  await f.emit(f.api.storage.onChanged,{'bcs:canvas':{oldValue:f.local['bcs:canvas'],newValue:f.local['bcs:canvas']},'bcs:section:new':{newValue:{items:[]}}},'local');
