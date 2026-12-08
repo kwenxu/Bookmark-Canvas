@@ -72,6 +72,65 @@ test('information view uses the Mermaid microcanvas and restores the original in
   } finally { r.close(); }
 });
 
+test('fullscreen from information view restores each card before maximizing it', () => {
+  const r = fixture();
+  try {
+    r.run(`
+      let fullscreenParent = null;
+      function maximizeCanvasNode(el) { fullscreenParent = el.parentElement; el.classList.add('canvas-node-maximized'); }
+      ${extract('toggleElementFullscreen')}
+    `);
+    for (const [id, className] of [['one', 'temp-canvas-node'], ['two', 'md-canvas-node'], ['perm', 'permanent-bookmark-section'], ['copy', 'permanent-bookmark-section permanent-section-copy']]) {
+      let card = r.document.getElementById(id);
+      if (!card) {
+        card = r.document.createElement('section');
+        card.id = id;
+        card.className = className;
+        r.parent.appendChild(card);
+      }
+      const button = r.document.createElement('button');
+      button.className = 'canvas-node-fullscreen-btn';
+      button.addEventListener('click', () => r.window.toggleElementFullscreen(card));
+      card.appendChild(button);
+      r.run(`openCanvasInfoOverview(document.getElementById('${id}'))`);
+      button.click();
+      assert.equal(card.parentElement, r.parent, id);
+      assert.equal(r.run('fullscreenParent'), r.parent, id);
+      assert.ok(card.classList.contains('canvas-node-maximized'), id);
+      assert.equal(r.document.querySelector('.canvas-info-lightbox-overlay.active'), null, id);
+      card.classList.remove('canvas-node-maximized');
+    }
+  } finally { r.close(); }
+});
+
+test('locating a card in information view restores canvas geometry first', () => {
+  const r = fixture();
+  try {
+    const workspace = r.document.createElement('div');
+    workspace.id = 'canvasWorkspace';
+    r.document.body.appendChild(workspace);
+    r.run(`
+      let trackpadZoomInertiaFrame = 0, locateParent = null;
+      CanvasState.zoom = 1;
+      function __resolveCanvasLocateZoom() { locateParent = document.querySelector('.canvas-info-lightbox-card')?.parentElement || null; return 1; }
+      function updateCanvasScrollBounds() {}
+      function savePanOffsetThrottled() {}
+      function __schedulePostLocateViewportRefresh() {}
+      function __updateLastAutoRecordAnchor() {}
+      ${extract('locateToElement')}
+      ${extract('locateAndZoomToMdNode')}
+    `);
+    for (const [id, action] of [['one', 'locateToElement'], ['two', 'locateAndZoomToMdNode']]) {
+      const card = r.document.getElementById(id);
+      r.run(`openCanvasInfoOverview(document.getElementById('${id}'))`);
+      r.run(action === 'locateToElement' ? `locateToElement(document.getElementById('${id}'))` : `locateAndZoomToMdNode('${id}')`);
+      assert.equal(card.parentElement, r.parent, id);
+      assert.equal(r.run('locateParent'), null, id);
+      assert.equal(r.document.querySelector('.canvas-info-lightbox-overlay.active'), null, id);
+    }
+  } finally { r.close(); }
+});
+
 test('the floating toolbar stays fixed while the information view pans', () => {
   const r = fixture();
   try {
@@ -820,7 +879,7 @@ test('deleting the displayed temp or blank card closes the view without affectin
   }
 });
 
-test('permanent copy controls work in the information view for search and deletion', () => {
+test('permanent copy controls open more actions and delete in the information view', () => {
   const r = fixture();
   try {
     r.run(`
@@ -838,20 +897,19 @@ test('permanent copy controls work in the information view for search and deleti
     card.id = 'copy';
     card.className = 'permanent-bookmark-section permanent-section-copy';
     card.dataset.permanentSectionCopyId = 'copy-id';
-    card.innerHTML = '<button class="permanent-section-search-btn">Search</button><button class="permanent-section-remove-btn">Delete</button>';
+    card.innerHTML = '<button class="permanent-section-more-btn">More</button><button class="permanent-section-remove-btn">Delete</button>';
     r.parent.appendChild(card);
-    let searchCalls = 0;
-    r.window.triggerAreaSearch = scope => {
-      searchCalls++;
-      assert.equal(r.document.querySelector('.canvas-info-lightbox-overlay.active'), null);
-      assert.equal(card.parentElement, r.parent);
-      assert.equal(scope.kind, 'permanent');
-      assert.equal(scope.id, 'copy-id');
+    let menuCalls = 0;
+    r.window.showCanvasCardMoreActions = (button, target) => {
+      menuCalls++;
+      assert.equal(button.className, 'permanent-section-more-btn');
+      assert.equal(target.type, 'permanent-copy');
+      assert.equal(target.copyId, 'copy-id');
+      assert.equal(target.sectionElement, card);
     };
     r.run('openCanvasInfoOverview(document.getElementById("copy"))');
-    card.querySelector('.permanent-section-search-btn').click();
-    assert.equal(searchCalls, 1);
-    r.run('openCanvasInfoOverview(document.getElementById("copy"))');
+    card.querySelector('.permanent-section-more-btn').click();
+    assert.equal(menuCalls, 1);
     card.querySelector('.permanent-section-remove-btn').click();
     assert.equal(r.document.querySelector('.canvas-info-lightbox-overlay.active'), null);
     assert.equal(r.document.getElementById('copy'), null);

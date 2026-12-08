@@ -5625,10 +5625,11 @@ function initContextMenu() {
         const clickInSubmenu = contextSubmenu && contextSubmenu.contains(e.target);
         const clickInTabPlacementSubmenu = tabPlacementSubmenu && tabPlacementSubmenu.contains(e.target);
         const clickInOpenFocusSubmenu = openFocusSubmenu && openFocusSubmenu.contains(e.target);
+        const clickOnCardMoreTrigger = contextMenu && contextMenu.__cardMoreTrigger && contextMenu.__cardMoreTrigger.contains(e.target);
         // 跳转设置触发项（含批量面板中的）由自身的 toggle 逻辑控制开关，不能在这里被抢先关掉
         const clickOnOpenFocusTrigger = (e.target && typeof e.target.closest === 'function') ? e.target.closest('[data-action="open-focus-settings-trigger"]') : null;
         const clickInShortcut = (e.target && typeof e.target.closest === 'function') ? e.target.closest('.tree-trace-icon, .tree-info-icon, .tree-delete-icon, .tree-confirm-icon, .tree-cancel-icon') : null;
-        if (!clickInMenu && !clickInSubmenu && !clickInTabPlacementSubmenu && !clickInOpenFocusSubmenu && !clickOnOpenFocusTrigger && !clickInShortcut) {
+        if (!clickInMenu && !clickInSubmenu && !clickInTabPlacementSubmenu && !clickInOpenFocusSubmenu && !clickOnCardMoreTrigger && !clickOnOpenFocusTrigger && !clickInShortcut) {
             hideContextMenu();
         }
     }, true);  // 使用捕获阶段
@@ -7818,6 +7819,12 @@ function positionPrimaryContextMenu(event, node) {
 // 隐藏菜单
 function hideContextMenu() {
     if (contextMenu) {
+        if (contextMenu.__cardMoreTrigger) {
+            contextMenu.__cardMoreTrigger.setAttribute('aria-expanded', 'false');
+            contextMenu.__cardMoreTrigger = null;
+        }
+        contextMenu.onkeydown = null;
+        contextMenu.removeAttribute('role');
         contextMenu.style.display = 'none';
         contextMenu.style.left = ''; // Reset custom position!
         contextMenu.style.top = '';  // Reset custom position!
@@ -21057,15 +21064,6 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
     }
 
     if (treeType !== 'canvas') {
-        if (infoOverviewOwner) {
-            menuItems.push({
-                action: 'info-overview-blank',
-                label: lang === 'zh_CN' ? '信息大图' : 'Information view',
-                icon: 'book-open',
-                sectionId,
-                treeType
-            });
-        }
         menuItems.push({
             action: 'add-entry-blank',
             labelHTML: `<span class="swsg-title">${lang === 'zh_CN' ? '添加' : 'Add'}</span><div class="swsg-badge-row"><span class="sub-badge" data-sub-action="add-template-run">${lang === 'zh_CN' ? '上次' : 'Last'}</span></div>`,
@@ -21086,6 +21084,20 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
             icon: 'paste',
             sectionId,
             treeType
+        });
+    }
+
+    if (infoOverviewOwner) {
+        menuItems.push({ separator: true });
+        menuItems.push({
+            action: 'info-overview-blank',
+            label: lang === 'zh_CN' ? '信息大图' : 'Information view',
+            icon: 'book-open', sectionId, treeType
+        });
+        menuItems.push({
+            action: 'search-scope-blank',
+            label: lang === 'zh_CN' ? '当前范围的搜索' : 'Search in current scope',
+            icon: 'search', sectionId, treeType
         });
     }
 
@@ -21167,6 +21179,15 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
                 if (window.CanvasModule && typeof window.CanvasModule.openInfoOverview === 'function') {
                     window.CanvasModule.openInfoOverview(infoOverviewOwner);
                 }
+            } else if (action === 'search-scope-blank') {
+                const copyId = infoOverviewOwner && infoOverviewOwner.dataset
+                    ? String(infoOverviewOwner.dataset.permanentSectionCopyId || '').trim() : '';
+                await __handleBookmarkTreeObjectMenuAction('search-scope', {
+                    type: ttype === 'temporary' ? 'temporary' : (copyId ? 'permanent-copy' : 'permanent'),
+                    sectionElement: infoOverviewOwner,
+                    sectionId: sid,
+                    copyId
+                });
             } else if (action === 'add-permanent-copy-at-position') {
                 const left = Number(canvasLeft);
                 const top = Number(canvasTop);
@@ -21594,6 +21615,15 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
     const sectionEl = target && target.sectionElement;
     if (action === 'info-overview' && canvas.openInfoOverview) return canvas.openInfoOverview(sectionEl);
     if (action === 'fullscreen' && canvas.toggleElementFullscreen) return canvas.toggleElementFullscreen(sectionEl);
+    if (action === 'locate-zoom' && type === 'md-node' && canvas.locateMdNode) {
+        const result = canvas.locateMdNode(target.nodeId);
+        if (canvas.clearMdSelection) canvas.clearMdSelection();
+        return result;
+    }
+    if (action === 'copy-content' && type === 'md-node' && sectionEl && typeof sectionEl.__copyMdNodeContent === 'function') {
+        return sectionEl.__copyMdNodeContent();
+    }
+    if (action === 'copy-content' && type === 'md-node') action = 'copy-source';
     if (action === 'locate') {
         if (type === 'temporary' && canvas.locateSection) return canvas.locateSection(target.sectionId);
         if (sectionEl && canvas.locateElement) {
@@ -21751,15 +21781,33 @@ function __handleBookmarkTreeObjectMenuAction(action, target, options = {}) {
     }
 }
 
+function showCanvasCardMoreActions(button, target) {
+    if (!button || !target) return;
+    const menu = document.getElementById('bookmark-context-menu');
+    if (menu && menu.__cardMoreTrigger === button && menu.style.display === 'block') {
+        hideContextMenu();
+        return;
+    }
+    if (menu && menu.__cardMoreTrigger) hideContextMenu();
+    const rect = button.getBoundingClientRect();
+    showBookmarkTreeObjectContextMenu({
+        clientX: rect.left, clientY: rect.bottom,
+        menuTrigger: button,
+        preventDefault() {}, stopPropagation() {}
+    }, target);
+}
+
 function showBookmarkTreeObjectContextMenu(e, target) {
     e.preventDefault();
     e.stopPropagation();
     const labels = __getCanvasObjectMenuLabels();
     const type = target && target.type;
-    const items = [
+    let items = [
         { action: 'fullscreen', label: labels.fullscreen, icon: 'expand' },
         { action: 'info-overview', label: labels.infoOverview, icon: 'book-open' },
-        { action: 'locate', label: labels.locate, icon: 'crosshairs' }
+        { action: 'search-scope', label: labels.searchScope, icon: 'search' },
+        { action: 'locate', label: labels.locate, icon: 'crosshairs' },
+        { separator: true }
     ];
     if (type === 'temporary') {
         const canvas = window.CanvasModule || {};
@@ -21791,7 +21839,6 @@ function showBookmarkTreeObjectContextMenu(e, target) {
         pinLabel = isDir ? (isEn ? 'Unpin from directory' : '取消目录置顶') : (isEn ? 'Directory pin' : '目录置顶');
     }
 
-    items.push({ action: 'search-scope', label: labels.searchScope, icon: 'search' });
     if (type === 'permanent' || type === 'permanent-copy') {
         items.push({ action: 'duplicate', label: labels.duplicate, icon: 'copy' });
     }
@@ -21799,6 +21846,7 @@ function showBookmarkTreeObjectContextMenu(e, target) {
         items.push({ action: 'color', label: labels.color, icon: 'palette' });
     }
     items.push({ action: 'pin', label: pinLabel, icon: 'thumbtack' });
+    items.push({ separator: true });
     if (type === 'md-node') {
         items.push({ action: 'copy-source', label: labels.copySource, icon: 'code' });
     } else {
@@ -21808,11 +21856,50 @@ function showBookmarkTreeObjectContextMenu(e, target) {
         );
     }
     if (type === 'permanent-copy' || type === 'temporary' || type === 'md-node') {
+        items.push({ separator: true });
         items.push({ action: 'delete', label: labels.delete, icon: 'trash-alt', className: 'color-red' });
+    }
+
+    if (e.menuTrigger && target && target.sectionElement) {
+        const card = target.sectionElement;
+        if (type === 'md-node') {
+            const isEn = lang === 'en' || String(lang).toLowerCase().startsWith('en');
+            items = items.map(item => item.action === 'locate'
+                ? { action: 'locate-zoom', label: isEn ? 'Locate and zoom' : '定位并放大', icon: 'search-plus' }
+                : item.action === 'copy-source'
+                    ? { action: 'copy-content', label: isEn ? 'Copy content' : '复制内容', icon: 'copy' }
+                    : item);
+        }
+        const selectors = {
+            fullscreen: '.canvas-node-fullscreen-btn',
+            duplicate: '.permanent-section-copy-btn',
+            pin: type === 'md-node' ? '[data-action="md-pin"]' : (type === 'temporary' ? '.temp-node-pin-btn' : '.permanent-section-pin-btn'),
+            rename: '.temp-node-rename-btn',
+            'edit-special-label': '.temp-node-sequence-badge.is-special-temp-badge',
+            color: type === 'md-node' ? '[data-action="md-color-toggle"]' : '.temp-node-color-btn',
+            locate: '[data-action="md-focus"]',
+            'copy-source': '[data-action="md-copy-content"]',
+            delete: type === 'md-node' ? '[data-action="md-delete"]' : (type === 'temporary' ? '.temp-node-delete-btn' : '.permanent-section-remove-btn')
+        };
+        const hasAvailableButton = selector => {
+            const button = selector && card.querySelector(selector);
+            if (!button || button.disabled || button.hidden) return false;
+            for (let element = button; element && element !== card; element = element.parentElement) {
+                if (element.hidden || window.getComputedStyle(element).display === 'none') return false;
+            }
+            return true;
+        };
+        items = items.filter(item => item.separator || !hasAvailableButton(selectors[item.action]));
+        items = items.reduce((result, item) => {
+            if (!item.separator || (result.length && !result[result.length - 1].separator)) result.push(item);
+            return result;
+        }, []);
+        if (items.length && items[items.length - 1].separator) items.pop();
     }
 
     const menu = document.getElementById('bookmark-context-menu');
     if (!menu) return;
+    if (menu.__cardMoreTrigger) hideContextMenu();
     target = target && typeof target === 'object' ? target : {};
     target.contextMenuPoint = { x: e.clientX, y: e.clientY };
     target.contextMenuRenamePoint = { x: e.clientX, y: e.clientY };
@@ -21820,8 +21907,9 @@ function showBookmarkTreeObjectContextMenu(e, target) {
     menu.classList.remove('horizontal-layout', 'density-xs', 'density-md', 'density-lg');
     menu.classList.add('density-sm');
     menu.dataset.menuScope = 'bookmark-tree-object';
-    menu.innerHTML = items.map(item => `
-        <div class="context-menu-item ${item.className || ''}" data-action="${item.action}">
+    menu.setAttribute('role', 'menu');
+    menu.innerHTML = items.map(item => item.separator ? '<div class="context-menu-separator" role="separator"></div>' : `
+        <div class="context-menu-item ${item.className || ''}" data-action="${item.action}" role="menuitem" tabindex="-1">
             <i class="fas fa-${item.icon}"></i>
             <span class="context-menu-item-label"><span>${item.label}</span></span>
         </div>
@@ -21845,12 +21933,41 @@ function showBookmarkTreeObjectContextMenu(e, target) {
         });
     });
     menu.style.position = 'fixed';
+    menu.style.margin = '0';
     menu.style.left = e.clientX + 'px';
     menu.style.top = e.clientY + 'px';
     menu.style.transformOrigin = '';
     menu.style.transform = '';
     menu.style.display = 'block';
     if (menu.parentElement && menu.parentElement !== getOverlayContainer()) getOverlayContainer().appendChild(menu);
+    const menuRect = menu.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(e.clientX, window.innerWidth - menuRect.width - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(e.clientY, window.innerHeight - menuRect.height - 8)) + 'px';
+    menu.__cardMoreTrigger = e.menuTrigger || null;
+    if (e.menuTrigger) {
+        e.menuTrigger.setAttribute('aria-expanded', 'true');
+        const firstItem = menu.querySelector('[role="menuitem"]');
+        if (firstItem) firstItem.focus();
+    }
+    menu.onkeydown = (event) => {
+        if (event.key === 'Escape') {
+            const trigger = menu.__cardMoreTrigger;
+            hideContextMenu();
+            if (trigger && trigger.isConnected) trigger.focus();
+            event.preventDefault();
+            event.stopPropagation();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            const entries = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+            if (!entries.length) return;
+            const index = entries.indexOf(document.activeElement);
+            const next = event.key === 'ArrowDown' ? index + 1 : (index < 0 ? entries.length - 1 : index - 1);
+            entries[(next + entries.length) % entries.length].focus();
+            event.preventDefault();
+        } else if ((event.key === 'Enter' || event.key === ' ') && document.activeElement && document.activeElement.matches('[role="menuitem"]')) {
+            event.preventDefault();
+            document.activeElement.click();
+        }
+    };
     const colorItem = menu.querySelector('.context-menu-item[data-action="color"]');
     if (colorItem) {
         target.contextMenuColorPoint = {
@@ -21943,6 +22060,7 @@ if (typeof window !== 'undefined') {
     window.showContextMenu = showContextMenu;
     window.showBlankAreaContextMenu = showBlankAreaContextMenu;
     window.showBookmarkTreeObjectContextMenu = showBookmarkTreeObjectContextMenu;
+    window.showCanvasCardMoreActions = showCanvasCardMoreActions;
     window.showCanvasEdgeObjectContextMenu = showCanvasEdgeObjectContextMenu;
     window.hideContextMenu = hideContextMenu;
     window.toggleNodeSelection = toggleNodeSelection;

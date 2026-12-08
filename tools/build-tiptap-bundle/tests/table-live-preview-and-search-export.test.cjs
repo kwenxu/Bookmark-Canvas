@@ -452,17 +452,31 @@ test('search-generated blank card copy-source remains native Markdown table sour
   assert.equal(copied.trim(), generated);
 });
 
-test('search-generated blank card toolbar copy button copies native Markdown table source', async () => {
+test('search-generated blank card more-actions copy preserves live Markdown content', async () => {
   const generated = '## Search Results\n\n| Title | URL |\n| --- | --- |\n| Example | https://example.com |';
   const { element } = runtime.window.createBlankFixture(generated);
   const calls = installClipboardStub(runtime.window);
-  const copyBtn = element.querySelector('[data-action="md-copy-content"]');
-  assert.ok(copyBtn, 'Expected copy-content toolbar button');
-
-  dispatchMouse(copyBtn, 'click');
+  assert.equal(element.querySelector('[data-action="md-copy-content"]'), null);
+  assert.equal(element.querySelector('[data-action="md-focus"]'), null);
+  const more = element.querySelector('[data-action="md-more-actions"]');
+  let target;
+  runtime.window.showCanvasCardMoreActions = (_button, value) => { target = value; };
+  const menuSource = fs.readFileSync(path.resolve(__dirname, '../../../Bookmark-Canvas-main/history_html/bookmark_tree_context_menu.js'), 'utf8');
+  runtime.run(extractTopLevelBlock(menuSource, 'function __handleBookmarkTreeObjectMenuAction('));
+  runtime.window.CanvasModule = {};
+  dispatchMouse(more, 'click');
+  assert.equal(target.sectionElement, element);
+  runtime.window.__handleBookmarkTreeObjectMenuAction('copy-content', target);
   await Promise.resolve();
   assert.equal(calls.text.length, 1);
   assert.equal(calls.text[0].trim(), generated);
+  const editor = element.querySelector('.md-canvas-text');
+  dispatchMouse(editor, 'dblclick');
+  assert.ok(editor.__tiptapInstance);
+  editor.__tiptapInstance.setMarkdown('Unsaved changes', false);
+  runtime.window.__handleBookmarkTreeObjectMenuAction('copy-content', target);
+  await Promise.resolve();
+  assert.match(calls.text.at(-1), /Unsaved changes/);
 });
 
 test('real .md-canvas-node edit mode: dblclick & scroll wrapper on table preview, sanitization, and single markdown extraction', () => {

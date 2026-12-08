@@ -131,6 +131,11 @@
     return !!(node && node.key && node.target && !node.placeholder && !isRootDirectoryCategory(node));
   }
 
+  function canLocateDirectoryNode(node) {
+    return !!(node && node.target && !node.placeholder &&
+      ['permanent-main', 'permanent-copy', 'temp-section', 'md-node', 'edge'].includes(normalizeText(node.target.kind)));
+  }
+
   function supportsDirectoryInfoOverview(target) {
     if (!target) return false;
     const kind = normalizeText(target.kind);
@@ -266,6 +271,7 @@
   let observedCanvasContent = null;
   let lastFingerprint = '';
   let activeNodeKey = '';
+  let activeNodeClearTimer = null;
   let nodeActionMap = new Map();
   let nodeDeleteActionMap = new Map();
   let nodeAreaSearchScopeMap = new Map();
@@ -2833,7 +2839,7 @@
   function appendNodeDeleteControl(containerEl, node, areaSearchScope = null, options = {}) {
     if (!containerEl || !node) return null;
 
-    const isGroup = node.variant === 'card-group-item' || (node.deleteAction && node.deleteAction.directoryVariant === 'card-group');
+    const canLocate = canLocateDirectoryNode(node);
     const hasDelete = !!(node.showDeleteControl && node.deleteAction);
     const pinnable = canPinNode(node);
     const showPinControl = options.showPinControl !== false;
@@ -2841,7 +2847,7 @@
     const resolvedAreaSearchScope = areaSearchScope || buildAreaSearchScopeForNode(node);
     const overviewTarget = supportsDirectoryInfoOverview(node.target);
 
-    if (!hasDelete && !isGroup && !(pinnable && showPinControl) && !resolvedAreaSearchScope && !unpinKey && !overviewTarget) return null;
+    if (!hasDelete && !canLocate && !(pinnable && showPinControl) && !resolvedAreaSearchScope && !unpinKey && !overviewTarget) return null;
 
     const deleteWrap = document.createElement('span');
     deleteWrap.className = 'canvas-dir-folder-delete-wrap';
@@ -2851,8 +2857,8 @@
     }
 
     if (unpinKey) {
-      const unpinBtn = document.createElement('span');
-      unpinBtn.setAttribute('role', 'button');
+      const unpinBtn = document.createElement('button');
+      unpinBtn.type = 'button';
       unpinBtn.className = 'canvas-dir-unpin-btn';
       unpinBtn.dataset.unpinKey = unpinKey;
       const unpinLabel = t('取消置顶', 'Unpin');
@@ -2863,8 +2869,8 @@
       deleteWrap.appendChild(unpinBtn);
     } else if (pinnable && showPinControl && !deleteUiOpen) {
       const isPinned = isNodeKeyPinned(node.key);
-      const pinBtn = document.createElement('span');
-      pinBtn.setAttribute('role', 'button');
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
       pinBtn.className = 'canvas-dir-pin-btn' + (isPinned ? ' is-pinned' : '');
       pinBtn.dataset.nodePinKey = node.key;
       const isEn = isEnglish();
@@ -2875,13 +2881,14 @@
       deleteWrap.appendChild(pinBtn);
     }
 
-    if (isGroup) {
-      const locateBtn = document.createElement('span');
-      locateBtn.setAttribute('role', 'button');
+    if (canLocate && !deleteUiOpen) {
+      const locateBtn = document.createElement('button');
+      locateBtn.type = 'button';
       locateBtn.className = 'canvas-dir-folder-locate';
       locateBtn.dataset.nodeLocateKey = node.key;
-      locateBtn.setAttribute('aria-label', t('定位并放大', 'Locate and zoom'));
-      locateBtn.title = t('定位并放大', 'Locate and zoom');
+      const locateLabel = t('定位并放大', 'Locate and zoom');
+      locateBtn.setAttribute('aria-label', locateLabel);
+      locateBtn.title = locateLabel;
       locateBtn.innerHTML = '<i class="fas fa-search-plus" aria-hidden="true"></i>';
       deleteWrap.appendChild(locateBtn);
     }
@@ -2919,8 +2926,8 @@
       nodeDeleteActionMap.set(node.key, action);
 
       if (!deleteUiOpen) {
-        const deleteBtn = document.createElement('span');
-        deleteBtn.setAttribute('role', 'button');
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
         deleteBtn.className = 'canvas-dir-folder-delete';
         deleteBtn.dataset.nodeDeleteKey = node.key;
         deleteBtn.setAttribute('aria-label', labels.delete);
@@ -2932,8 +2939,8 @@
         secondaryWrap.className = 'canvas-dir-folder-delete-secondary';
 
         if (action.scopeOptions) {
-          const currentBtn = document.createElement('span');
-          currentBtn.setAttribute('role', 'button');
+          const currentBtn = document.createElement('button');
+          currentBtn.type = 'button';
           currentBtn.className = 'canvas-dir-folder-delete-current';
           currentBtn.dataset.nodeDeleteKey = node.key;
           currentBtn.setAttribute('aria-label', labels.current);
@@ -2945,8 +2952,8 @@
           }
           secondaryWrap.appendChild(currentBtn);
 
-          const allBtn = document.createElement('span');
-          allBtn.setAttribute('role', 'button');
+          const allBtn = document.createElement('button');
+          allBtn.type = 'button';
           allBtn.className = 'canvas-dir-folder-delete-all';
           allBtn.dataset.nodeDeleteKey = node.key;
           allBtn.setAttribute('aria-label', labels.all);
@@ -2958,8 +2965,8 @@
           }
           secondaryWrap.appendChild(allBtn);
         } else {
-          const confirmBtn = document.createElement('span');
-          confirmBtn.setAttribute('role', 'button');
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
           confirmBtn.className = 'canvas-dir-folder-delete-confirm';
           confirmBtn.dataset.nodeDeleteKey = node.key;
           confirmBtn.title = labels.confirm;
@@ -2968,8 +2975,8 @@
           secondaryWrap.appendChild(confirmBtn);
         }
 
-        const cancelBtn = document.createElement('span');
-        cancelBtn.setAttribute('role', 'button');
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
         cancelBtn.className = 'canvas-dir-folder-delete-cancel';
         cancelBtn.dataset.nodeDeleteKey = node.key;
         cancelBtn.title = labels.cancel;
@@ -3046,8 +3053,8 @@
       }
 
       if (node.showFoldControl) {
-        const toggleBtn = document.createElement('span');
-        toggleBtn.setAttribute('role', 'button');
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
         toggleBtn.className = 'canvas-dir-folder-toggle';
         toggleBtn.setAttribute('aria-label', t('折叠 / 展开', 'Collapse / Expand'));
         toggleBtn.innerHTML = '<i class="fas fa-chevron-right" aria-hidden="true"></i>';
@@ -3128,6 +3135,7 @@
     const hasControls = !!(
       (node.showDeleteControl && node.deleteAction) ||
       canPinNode(node) ||
+      canLocateDirectoryNode(node) ||
       areaSearchScope || supportsDirectoryInfoOverview(node.target)
     );
     if (hasControls) {
@@ -3140,10 +3148,10 @@
     item.appendChild(btn);
 
     if (hasControls) {
-      appendNodeDeleteControl(item, node, areaSearchScope);
-      const maybeDeleteWrap = item.lastElementChild;
+      const maybeDeleteWrap = appendNodeDeleteControl(item, node, areaSearchScope);
       if (maybeDeleteWrap && maybeDeleteWrap.classList && maybeDeleteWrap.classList.contains('canvas-dir-folder-delete-wrap')) {
         maybeDeleteWrap.classList.add('canvas-dir-item-delete-wrap');
+        btn.style.setProperty('--canvas-dir-action-space', `${maybeDeleteWrap.children.length * 17 + 6}px`);
       }
     }
 
@@ -4397,6 +4405,12 @@
   }
 
   function handleRootClick(event) {
+    if (pendingDeleteUiKey) {
+      const deleteControl = event && event.target && event.target.closest
+        ? event.target.closest('[data-node-delete-key]') : null;
+      const isCurrentDeleteControl = deleteControl && normalizeText(deleteControl.dataset.nodeDeleteKey) === pendingDeleteUiKey;
+      if (!isCurrentDeleteControl) clearPendingDeleteUi({ refresh: true });
+    }
     const overviewBtn = event && event.target && event.target.closest
       ? event.target.closest('.canvas-dir-info-overview-btn') : null;
     if (overviewBtn) {
@@ -4449,27 +4463,15 @@
       const nodeKey = pinnedBtn.dataset.nodeKey;
       if (!nodeKey) return;
 
-      activeNodeKey = nodeKey;
       const root = document.getElementById(ROOT_ID);
-      updateActiveState(root);
-
-      const clearActiveHighlight = () => {
-        global.setTimeout(() => {
-          if (activeNodeKey === nodeKey) {
-            activeNodeKey = '';
-            updateActiveState(root);
-          }
-        }, 300);
-      };
+      showDirectoryActivation(nodeKey, root);
 
       const target = resolveNodeTarget(nodeKey);
       if (target) {
         if (switchFullscreenNodeByDirectoryTarget(target)) {
-          clearActiveHighlight();
           return;
         }
         locateTarget(target);
-        clearActiveHighlight();
       }
       return;
     }
@@ -4513,20 +4515,13 @@
       if (nodeKey) {
         const target = resolveNodeTarget(nodeKey);
         if (target) {
-          activeNodeKey = nodeKey;
           const root = document.getElementById(ROOT_ID);
-          updateActiveState(root);
-
-          const clearActiveHighlight = () => {
-            global.setTimeout(() => {
-              if (activeNodeKey === nodeKey) {
-                activeNodeKey = '';
-                updateActiveState(root);
-              }
-            }, 300);
-          };
+          showDirectoryActivation(nodeKey, root);
 
           const module = getCanvasModule();
+          if (switchFullscreenNodeByDirectoryTarget(target)) {
+            return;
+          }
           if (target.kind === 'md-node') {
             if (module && typeof module.selectMdNode === 'function') {
               try { module.selectMdNode(target.nodeId); } catch (_) {}
@@ -4535,7 +4530,6 @@
           } else {
             locateTarget(target, 'fit');
           }
-          clearActiveHighlight();
         }
       }
       return;
@@ -4649,10 +4643,6 @@
       return;
     }
 
-    if (pendingDeleteUiKey) {
-      clearPendingDeleteUi({ refresh: true });
-    }
-
     const toggleBtn = event && event.target && event.target.closest ? event.target.closest('.canvas-dir-folder-toggle') : null;
     if (toggleBtn) {
       const folder = toggleBtn.closest('.canvas-dir-folder');
@@ -4692,25 +4682,28 @@
       event.stopPropagation();
     }
 
+    activateDirectoryTarget(nodeKey, target);
+  }
+
+  function showDirectoryActivation(nodeKey, root) {
+    if (activeNodeClearTimer !== null) global.clearTimeout(activeNodeClearTimer);
     activeNodeKey = nodeKey;
-    const root = document.getElementById(ROOT_ID);
     updateActiveState(root);
+    activeNodeClearTimer = global.setTimeout(() => {
+      activeNodeClearTimer = null;
+      if (activeNodeKey === nodeKey) {
+        activeNodeKey = '';
+        updateActiveState(root);
+      }
+    }, 300);
+  }
 
-    const clearActiveHighlight = () => {
-      global.setTimeout(() => {
-        if (activeNodeKey === nodeKey) {
-          activeNodeKey = '';
-          updateActiveState(root);
-        }
-      }, 300);
-    };
-
+  function activateDirectoryTarget(nodeKey, target) {
+    showDirectoryActivation(nodeKey, document.getElementById(ROOT_ID));
     if (switchFullscreenNodeByDirectoryTarget(target)) {
-      clearActiveHighlight();
       return;
     }
     locateTarget(target);
-    clearActiveHighlight();
   }
 
   function handleGlobalPointerDown(event) {
@@ -4730,6 +4723,7 @@
     if (root.dataset.canvasDirectoryBound === 'true') return;
     root.dataset.canvasDirectoryBound = 'true';
     root.addEventListener('click', handleRootClick);
+    bindWideDirectoryActionTooltips(root);
     root.addEventListener('toggle', (event) => {
       const details = event.target;
       if (details && details.classList.contains('canvas-dir-folder')) {
@@ -4752,6 +4746,7 @@
     const storedStates = getFolderOpenStates();
     indexDirectoryNodes(previewNodes, root);
 
+    hideWideDirectoryActionTooltip();
     root.innerHTML = '';
     const container = document.createElement('div');
     container.className = 'canvas-dir-root';
@@ -5195,7 +5190,10 @@
         showPinControl: false,
         unpinKey: node.key
       });
-      if (itemActions) itemActions.classList.add('canvas-dir-item-delete-wrap');
+      if (itemActions) {
+        itemActions.classList.add('canvas-dir-item-delete-wrap');
+        btn.style.setProperty('--canvas-dir-action-space', `${itemActions.children.length * 17 + 6}px`);
+      }
 
       if (node.target) {
         pinnedTargetMap.set(node.key, node.target);
@@ -5246,6 +5244,7 @@
     nodeActionMap = new Map();
     nodeDeleteActionMap = new Map();
     nodeAreaSearchScopeMap = new Map();
+    hideWideDirectoryActionTooltip();
     root.innerHTML = '';
 
     const container = document.createElement('div');
@@ -8466,6 +8465,102 @@
   let miniActionsHideTimer = null;
   let miniActionTooltipId = 0;
   let miniEntryTooltip = null;
+  let wideActionTooltip = null;
+  let wideActionOwner = null;
+  let wideActionHideTimer = null;
+
+  const WIDE_DIRECTORY_ACTION_SELECTOR = [
+    '.canvas-dir-pin-btn', '.canvas-dir-unpin-btn', '.canvas-dir-folder-locate',
+    '.canvas-dir-area-search-btn', '.canvas-dir-info-overview-btn', '.canvas-dir-folder-delete',
+    '.canvas-dir-folder-delete-current', '.canvas-dir-folder-delete-all', '.canvas-dir-folder-delete-confirm',
+    '.canvas-dir-folder-delete-cancel', '.canvas-dir-folder-toggle', '.canvas-dir-pinned-copy-btn'
+  ].join(',');
+
+  function hideWideDirectoryActionTooltip() {
+    if (wideActionHideTimer) clearTimeout(wideActionHideTimer);
+    wideActionHideTimer = null;
+    if (wideActionOwner && wideActionOwner.__directoryTooltipTitle !== undefined) {
+      const title = wideActionOwner.__directoryTooltipTitle;
+      if (title === null) wideActionOwner.removeAttribute('title');
+      else wideActionOwner.setAttribute('title', title);
+      delete wideActionOwner.__directoryTooltipTitle;
+    }
+    if (wideActionTooltip) wideActionTooltip.remove();
+    wideActionTooltip = null;
+    wideActionOwner = null;
+  }
+
+  function scheduleHideWideDirectoryActionTooltip() {
+    if (wideActionHideTimer) clearTimeout(wideActionHideTimer);
+    wideActionHideTimer = setTimeout(() => {
+      if (wideActionOwner && (wideActionOwner.matches(':focus-visible') || wideActionOwner.matches(':hover'))) return;
+      if (wideActionTooltip && wideActionTooltip.matches(':hover')) return;
+      hideWideDirectoryActionTooltip();
+    }, 300);
+  }
+
+  function showWideDirectoryActionTooltip(button) {
+    if (!button || !button.isConnected) return;
+    const sidebar = button.closest('.sidebar');
+    if (sidebar && sidebar.classList.contains('mini')) {
+      hideWideDirectoryActionTooltip();
+      return;
+    }
+    if (button === wideActionOwner) {
+      if (wideActionHideTimer) clearTimeout(wideActionHideTimer);
+      wideActionHideTimer = null;
+      return;
+    }
+    hideWideDirectoryActionTooltip();
+    const label = button.getAttribute('aria-label') || button.dataset.tooltip || button.title;
+    if (!label) return;
+    wideActionOwner = button;
+    button.__directoryTooltipTitle = button.getAttribute('title');
+    button.setAttribute('title', '');
+    const tooltip = document.createElement('span');
+    tooltip.className = 'canvas-dir-action-tooltip';
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.textContent = label;
+    tooltip.addEventListener('pointerenter', () => {
+      if (wideActionHideTimer) clearTimeout(wideActionHideTimer);
+      wideActionHideTimer = null;
+    });
+    tooltip.addEventListener('pointerleave', scheduleHideWideDirectoryActionTooltip);
+    document.body.appendChild(tooltip);
+    wideActionTooltip = tooltip;
+    const rect = button.getBoundingClientRect();
+    const tipRect = tooltip.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, rect.right - tipRect.width));
+    const above = rect.top - tipRect.height - 7;
+    const top = above < 8 ? Math.min(window.innerHeight - tipRect.height - 8, rect.bottom + 7) : above;
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.max(8, Math.round(top))}px`;
+  }
+
+  function bindWideDirectoryActionTooltips(root) {
+    const findAction = target => target && target.closest ? target.closest(WIDE_DIRECTORY_ACTION_SELECTOR) : null;
+    root.addEventListener('pointerover', event => {
+      const button = findAction(event.target);
+      if (button && root.contains(button)) showWideDirectoryActionTooltip(button);
+    });
+    root.addEventListener('pointerout', event => {
+      if (wideActionOwner && wideActionOwner.contains(event.target) && !wideActionOwner.contains(event.relatedTarget)) scheduleHideWideDirectoryActionTooltip();
+    });
+    root.addEventListener('focusin', event => {
+      const button = findAction(event.target);
+      if (button && root.contains(button) && button.matches(':focus-visible')) showWideDirectoryActionTooltip(button);
+    });
+    root.addEventListener('focusout', event => {
+      if (wideActionOwner && wideActionOwner.contains(event.target) && !wideActionOwner.contains(event.relatedTarget)) scheduleHideWideDirectoryActionTooltip();
+    });
+    root.addEventListener('click', () => hideWideDirectoryActionTooltip(), true);
+    root.addEventListener('scroll', hideWideDirectoryActionTooltip, true);
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && wideActionTooltip) hideWideDirectoryActionTooltip();
+    });
+    window.addEventListener('resize', hideWideDirectoryActionTooltip);
+    window.addEventListener('scroll', hideWideDirectoryActionTooltip, true);
+  }
 
   function hideMiniEntryTooltip() {
     if (!miniEntryTooltip) return;
@@ -8603,7 +8698,8 @@
     if (classes.contains('canvas-dir-info-overview-btn')) return t('查看信息大图', 'Open information view');
     if (classes.contains('copy-btn') || classes.contains('canvas-dir-pinned-copy-btn')) return t('复制', 'Copy');
     if (classes.contains('save-btn')) return t('保存当前视野', 'Save current viewport');
-    if (classes.contains('locate-btn') || classes.contains('canvas-dir-folder-locate')) return t('定位', 'Locate');
+    if (classes.contains('canvas-dir-folder-locate')) return t('定位并放大', 'Locate and zoom');
+    if (classes.contains('locate-btn')) return t('定位', 'Locate');
     if (classes.contains('canvas-dir-pin-btn')) return classes.contains('is-pinned') ? t('取消置顶', 'Unpin') : t('置顶', 'Pin');
     if (classes.contains('canvas-dir-unpin-btn')) return t('取消置顶', 'Unpin');
     if (classes.contains('canvas-dir-folder-delete-current')) return t('仅删除当前', 'Delete current only');
@@ -8874,7 +8970,10 @@
     syncAnchorFocusTargets();
     const sidebar = document.getElementById('sidebar');
     if (sidebar && typeof MutationObserver !== 'undefined') {
-      const miniModeObserver = new MutationObserver(syncAnchorFocusTargets);
+      const miniModeObserver = new MutationObserver(() => {
+        if (sidebar.classList.contains('mini')) hideWideDirectoryActionTooltip();
+        syncAnchorFocusTargets();
+      });
       miniModeObserver.observe(sidebar, { attributes: true, attributeFilter: ['class'] });
     }
 

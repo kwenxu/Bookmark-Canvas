@@ -5496,9 +5496,13 @@ html.side-panel-mode .perf-tri-state button {
 
 .canvas-info-lightbox-overlay .canvas-info-lightbox-card .resize-handle,
 .canvas-info-lightbox-overlay .canvas-info-lightbox-card .canvas-node-anchor,
-.canvas-info-lightbox-overlay .canvas-info-lightbox-card .canvas-section-ctrl-overlay,
-.canvas-info-lightbox-overlay .canvas-info-lightbox-card .canvas-node-fullscreen-btn {
+.canvas-info-lightbox-overlay .canvas-info-lightbox-card .canvas-section-ctrl-overlay {
     display: none !important;
+}
+
+.canvas-info-lightbox-card.md-canvas-node .md-node-toolbar {
+    opacity: 1;
+    pointer-events: auto;
 }
 
 /* Three aligned metadata columns sit before the existing, indented tree. */

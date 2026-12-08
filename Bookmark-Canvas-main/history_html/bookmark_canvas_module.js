@@ -10992,6 +10992,7 @@ function locateToElement(el, targetZoom = null) {
     if (!el) return;
     const workspace = document.getElementById('canvasWorkspace');
     if (!workspace) return;
+    __clearCanvasInfoOverview(el);
     if (trackpadZoomInertiaFrame) __cancelCanvasActiveZoomGesture('locate');
     let zoom;
     if (targetZoom === 'fit') {
@@ -12675,25 +12676,17 @@ function __handlePermanentSectionControlsClick(e) {
             return;
         }
 
-        const searchBtn = e && e.target && e.target.closest ? e.target.closest('.permanent-section-search-btn') : null;
-        if (searchBtn) {
+        const moreBtn = e && e.target && e.target.closest ? e.target.closest('.permanent-section-more-btn') : null;
+        if (moreBtn) {
             e.preventDefault();
             e.stopPropagation();
-            const sectionEl = searchBtn.closest('.permanent-bookmark-section') || document.getElementById('permanentSection');
-            if (sectionEl) {
-                const copyId = String(sectionEl.dataset.permanentSectionCopyId || sectionEl.getAttribute('data-permanent-section-copy-id') || '').trim();
-                const memberIds = copyId
-                    ? [copyId, `permanent-section-copy-${copyId}`]
-                    : ['permanentSection', 'permanent-section'];
-                if (typeof window.triggerAreaSearch === 'function') {
-                    __clearCanvasInfoOverview(sectionEl);
-                    window.triggerAreaSearch({
-                        kind: 'permanent',
-                        id: copyId || 'permanentSection',
-                        copyId: copyId || null,
-                        memberIds: memberIds
-                    });
-                }
+            const sectionEl = moreBtn.closest('.permanent-bookmark-section') || document.getElementById('permanentSection');
+            if (sectionEl && typeof window.showCanvasCardMoreActions === 'function') {
+                window.showCanvasCardMoreActions(moreBtn, {
+                    type: __isPermanentSectionCopy(sectionEl) ? 'permanent-copy' : 'permanent',
+                    sectionElement: sectionEl,
+                    copyId: __getPermanentSectionCopyId(sectionEl)
+                });
             }
             return;
         }
@@ -14639,6 +14632,7 @@ function __cleanupCanvasNodeTiptapInstances(rootEl, options = {}) {
 
 function __cleanupMdNodeElementLifecycle(el) {
     if (!el) return;
+    el.__copyMdNodeContent = null;
     try {
         __cleanupCanvasNodeTiptapInstances(el);
     } catch (_) { }
@@ -14967,12 +14961,10 @@ function __renderMdNodeImpl(node, options = {}) {
     const lang = typeof currentLang !== 'undefined' ? currentLang : 'zh';
     const deleteTitle = lang === 'en' ? 'Delete' : '删除';
     const colorTitle = lang === 'en' ? 'Color' : '颜色';
-    const focusTitle = lang === 'en' ? 'Locate and zoom' : '定位并放大';
-    const searchScopeTitle = lang === 'en' ? 'Search in current scope' : '搜索当前的范围';
+    const moreActionsTitle = lang === 'en' ? 'More actions' : '更多操作';
     const formatTitle = lang === 'en' ? 'Format toolbar' : '格式工具栏';
     const pinTitle = lang === 'en' ? 'Pin' : '置顶';
     const unpinTitle = lang === 'en' ? 'Unpin' : '取消置顶';
-    const copyContentTitle = lang === 'en' ? 'Copy content' : '复制内容';
     const isMdDirPinned = (typeof window !== 'undefined' && window.CanvasSidebarDirectory && typeof window.CanvasSidebarDirectory.isEntityPinned === 'function')
         ? window.CanvasSidebarDirectory.isEntityPinned('md-node', node.id)
         : false;
@@ -15010,11 +15002,9 @@ function __renderMdNodeImpl(node, options = {}) {
     toolbar.innerHTML = `
         ${layoutZoomControlsHtml}
         <button class="md-node-toolbar-btn" data-action="md-format-toggle" data-tooltip="${formatTitle}"><i class="fas fa-font"></i></button>
-        <button class="md-node-toolbar-btn" data-action="md-search-scope" data-tooltip="${searchScopeTitle}" title="${searchScopeTitle}"><i class="fas fa-search"></i></button>
-        <button class="md-node-toolbar-btn" data-action="md-focus" data-tooltip="${focusTitle}"><i class="fas fa-search-plus"></i></button>
+        <button class="md-node-toolbar-btn" data-action="md-more-actions" data-tooltip="${moreActionsTitle}" title="${moreActionsTitle}" aria-label="${moreActionsTitle}" aria-haspopup="menu" aria-expanded="false"><i class="fas fa-list-ul" aria-hidden="true"></i></button>
         <button class="md-node-toolbar-btn" data-action="md-color-toggle" data-tooltip="${colorTitle}"><i class="fas fa-palette"></i></button>
         <button class="md-node-toolbar-btn${mdPinBtnClass}" data-action="md-pin" data-tooltip="${mdPinBtnTitle}">${mdPinBtnIcon}</button>
-        <button class="md-node-toolbar-btn" data-action="md-copy-content" data-tooltip="${copyContentTitle}" title="${copyContentTitle}"><i class="fas fa-copy"></i></button>
         <button class="md-node-toolbar-btn md-delete-danger-btn" data-action="md-delete" data-tooltip="${deleteTitle}"><i class="far fa-trash-alt"></i></button>
         <button class="md-node-toolbar-btn canvas-node-fullscreen-btn" data-action="md-fullscreen" data-tooltip="${fullscreenTitle}"><i class="fas fa-expand"></i></button>
     `;
@@ -16675,6 +16665,52 @@ function __renderMdNodeImpl(node, options = {}) {
         }
     }, true);
 
+    // 由“更多操作”调用，与原工具栏复制保持相同的实时编辑内容。
+    el.__copyMdNodeContent = () => {
+        try {
+            let text = '';
+            if (editor && editor.__tiptapInstance && typeof editor.__tiptapInstance.getMarkdown === 'function') {
+                text = editor.__tiptapInstance.getMarkdown();
+            } else if (isInEditMode && editor) {
+                text = editor.value != null ? editor.value : (editor.innerText || '');
+            }
+            if (!text && typeof __deriveMdNodeMarkdownSource === 'function') {
+                text = __deriveMdNodeMarkdownSource(node);
+            }
+            if (!text) {
+                text = node.markdownSource || node.text || '';
+            }
+            const value = String(text == null ? '' : text).replace(/\u200B/g, '');
+            const copySuccess = () => {
+                const msg = (lang === 'en' || (typeof currentLang !== 'undefined' && currentLang === 'en'))
+                    ? 'Current section text copied.'
+                    : '已复制当前栏目文字。';
+                if (typeof showCanvasToast === 'function') {
+                    showCanvasToast(msg, 'success');
+                } else if (typeof showToast === 'function') {
+                    showToast(msg);
+                }
+            };
+            if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                navigator.clipboard.writeText(value).then(copySuccess).catch(() => {});
+            } else {
+                const textarea = document.createElement('textarea');
+                textarea.value = value;
+                textarea.setAttribute('readonly', 'readonly');
+                textarea.style.position = 'fixed';
+                textarea.style.left = '-9999px';
+                document.body.appendChild(textarea);
+                textarea.select();
+                document.execCommand('copy');
+                textarea.remove();
+                copySuccess();
+            }
+        } catch (err) {
+            console.error('[MdNode] copy content failed:', err);
+        }
+        clearMdSelection();
+    };
+
     // 工具栏事件
     toolbar.addEventListener('click', (e) => {
         const btn = e.target.closest('.md-node-toolbar-btn, .md-color-chip, .md-color-custom, .md-color-picker-btn, .md-format-btn, .md-heading-option, .md-list-option, .md-align-option');
@@ -16782,68 +16818,16 @@ function __renderMdNodeImpl(node, options = {}) {
                 requestSidebarMenuColorSyncRefresh();
                 closeMdColorPopover(toolbar);
             }
-        } else if (action === 'md-search-scope') {
-            if (typeof window.triggerAreaSearch === 'function') {
-                __clearCanvasInfoOverview(el);
-                window.triggerAreaSearch({
-                    kind: 'blank',
-                    id: node.id,
-                    memberIds: [node.id]
-                });
+        } else if (action === 'md-more-actions') {
+            if (typeof window.showCanvasCardMoreActions === 'function') {
+                window.showCanvasCardMoreActions(btn, { type: 'md-node', nodeId: node.id, nodeData: node, sectionElement: el });
             }
-            clearMdSelection();
-        } else if (action === 'md-focus') {
-            locateAndZoomToMdNode(node.id);
-            clearMdSelection();
         } else if (action === 'md-pin') {
             showCanvasPinPopover(btn, {
                 kind: 'md-node',
                 id: node.id,
                 element: el
             });
-        } else if (action === 'md-copy-content') {
-            try {
-                let text = '';
-                if (editor && editor.__tiptapInstance && typeof editor.__tiptapInstance.getMarkdown === 'function') {
-                    text = editor.__tiptapInstance.getMarkdown();
-                } else if (isInEditMode && editor) {
-                    text = editor.value != null ? editor.value : (editor.innerText || '');
-                }
-                if (!text && typeof __deriveMdNodeMarkdownSource === 'function') {
-                    text = __deriveMdNodeMarkdownSource(node);
-                }
-                if (!text) {
-                    text = node.markdownSource || node.text || '';
-                }
-                const value = String(text == null ? '' : text).replace(/\u200B/g, '');
-                const copySuccess = () => {
-                    const msg = (lang === 'en' || (typeof currentLang !== 'undefined' && currentLang === 'en'))
-                        ? 'Current section text copied.'
-                        : '已复制当前栏目文字。';
-                    if (typeof showCanvasToast === 'function') {
-                        showCanvasToast(msg, 'success');
-                    } else if (typeof showToast === 'function') {
-                        showToast(msg);
-                    }
-                };
-                if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-                    navigator.clipboard.writeText(value).then(copySuccess).catch(() => {});
-                } else {
-                    const textarea = document.createElement('textarea');
-                    textarea.value = value;
-                    textarea.setAttribute('readonly', 'readonly');
-                    textarea.style.position = 'fixed';
-                    textarea.style.left = '-9999px';
-                    document.body.appendChild(textarea);
-                    textarea.select();
-                    document.execCommand('copy');
-                    textarea.remove();
-                    copySuccess();
-                }
-            } catch (err) {
-                console.error('[MdNode] copy content failed:', err);
-            }
-            clearMdSelection();
         } else if (action === 'md-fullscreen') {
             toggleElementFullscreen(el);
         } else if (action === 'md-format-toggle') {
@@ -17019,13 +17003,17 @@ function setMdNodeColor(node, presetOrHex, options = {}) {
 
 // 色盘弹层逻辑
 function ensureMdColorPopover(toolbar, node) {
-    let pop = toolbar.querySelector('.md-color-popover');
+    let pop = toolbar.querySelector('.md-color-popover') || toolbar.__mdColorPopover;
     if (!pop && node && node.id && typeof CSS !== 'undefined' && CSS.escape) {
         pop = document.querySelector(`.md-color-popover[data-md-node-id="${CSS.escape(String(node.id))}"]`);
     }
-    if (pop) return pop;
+    if (pop) {
+        toolbar.__mdColorPopover = pop;
+        return pop;
+    }
     pop = document.createElement('div');
     pop.className = 'md-color-popover';
+    toolbar.__mdColorPopover = pop;
     if (node && node.id) pop.dataset.mdNodeId = node.id;
     preventCanvasEventsPropagation(pop);
 
@@ -17241,20 +17229,24 @@ function toggleMdColorPopover(toolbar, node, anchorBtn, options = {}) {
     const onDoc = (e) => {
         if (!toolbar.contains(e.target) && !pop.contains(e.target)) {
             closeMdColorPopover(toolbar);
-            document.removeEventListener('mousedown', onDoc, true);
         }
     };
+    pop.__removeOutsideListener = () => document.removeEventListener('mousedown', onDoc, true);
     document.addEventListener('mousedown', onDoc, true);
 }
 
 function closeMdColorPopover(toolbar) {
     const nodeEl = toolbar && toolbar.closest ? toolbar.closest('.md-canvas-node') : null;
     const nodeId = nodeEl ? String(nodeEl.id || '').trim() : '';
-    let pop = toolbar ? toolbar.querySelector('.md-color-popover') : null;
+    let pop = toolbar ? (toolbar.querySelector('.md-color-popover') || toolbar.__mdColorPopover) : null;
     if (!pop && nodeId && typeof CSS !== 'undefined' && CSS.escape) {
         pop = document.querySelector(`.md-color-popover[data-md-node-id="${CSS.escape(nodeId)}"]`);
     }
     if (pop) {
+        if (pop.__removeOutsideListener) {
+            pop.__removeOutsideListener();
+            pop.__removeOutsideListener = null;
+        }
         pop.classList.remove('open');
         __clearMdColorPopoverContextAnchor(toolbar, pop);
         updateCanvasPopoverState(false);
@@ -17349,6 +17341,7 @@ function locateAndZoomToMdNode(nodeId, targetZoom = null) {
     const el = document.getElementById(nodeId);
     const workspace = document.getElementById('canvasWorkspace');
     if (!el || !workspace) return;
+    __clearCanvasInfoOverview(el);
 
     const workspaceWidth = workspace.clientWidth;
     const workspaceHeight = workspace.clientHeight;
@@ -23212,6 +23205,7 @@ function __renderTempNodeImpl(section, options = {}) {
         colorPopover.style.bottom = '';
         colorPopover.style.transform = '';
         colorPopover.dataset.contextAnchored = '';
+        if (colorPopover.parentElement !== colorWrap) colorWrap.appendChild(colorPopover);
     };
 
     const positionColorPopoverAtViewportPoint = (anchorPoint) => {
@@ -23249,17 +23243,25 @@ function __renderTempNodeImpl(section, options = {}) {
     };
 
     const closeColorPopover = () => {
+        if (colorPopover.__removeOutsideListener) {
+            colorPopover.__removeOutsideListener();
+            colorPopover.__removeOutsideListener = null;
+        }
         colorPopover.classList.remove('open');
         clearColorPopoverContextAnchor();
         updateCanvasPopoverState(false);
     };
+    colorPopover.__closeColorPopover = closeColorPopover;
 
     colorBtn.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         const isOpen = colorPopover.classList.contains('open');
         document.querySelectorAll('.temp-color-popover.open').forEach(el => {
-            if (el !== colorPopover) el.classList.remove('open');
+            if (el !== colorPopover) {
+                if (typeof el.__closeColorPopover === 'function') el.__closeColorPopover();
+                else el.classList.remove('open');
+            }
         });
         if (isOpen) {
             closeColorPopover();
@@ -23273,11 +23275,11 @@ function __renderTempNodeImpl(section, options = {}) {
         updateCanvasPopoverState(true);
 
         const onDoc = (e) => {
-            if (!colorPopover.contains(e.target) && e.target !== colorBtn) {
+            if (!colorPopover.contains(e.target) && !colorBtn.contains(e.target)) {
                 closeColorPopover();
-                document.removeEventListener('mousedown', onDoc, true);
             }
         };
+        colorPopover.__removeOutsideListener = () => document.removeEventListener('mousedown', onDoc, true);
         document.addEventListener('mousedown', onDoc, true);
     });
 
@@ -23544,24 +23546,21 @@ function __renderTempNodeImpl(section, options = {}) {
         });
     });
 
-    // 搜索当前的范围按钮
+    // 更多操作复用栏目右键菜单
     const searchScopeBtn = document.createElement('button');
     searchScopeBtn.type = 'button';
-    searchScopeBtn.className = 'temp-node-action-btn temp-node-search-scope-btn';
-    const searchScopeLabel = (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'Search in current scope' : '搜索当前的范围';
+    searchScopeBtn.className = 'temp-node-action-btn temp-node-more-btn';
+    const searchScopeLabel = (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'More actions' : '更多操作';
     searchScopeBtn.title = searchScopeLabel;
     searchScopeBtn.setAttribute('aria-label', searchScopeLabel);
-    searchScopeBtn.innerHTML = '<i class="fas fa-search"></i>';
+    searchScopeBtn.setAttribute('aria-haspopup', 'menu');
+    searchScopeBtn.setAttribute('aria-expanded', 'false');
+    searchScopeBtn.innerHTML = '<i class="fas fa-list-ul" aria-hidden="true"></i>';
     searchScopeBtn.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (typeof window.triggerAreaSearch === 'function') {
-            __clearCanvasInfoOverview(nodeElement);
-            window.triggerAreaSearch({
-                kind: 'temp',
-                id: section.id,
-                memberIds: [section.id]
-            });
+        if (typeof window.showCanvasCardMoreActions === 'function') {
+            window.showCanvasCardMoreActions(searchScopeBtn, { type: 'temporary', sectionId: section.id, sectionElement: nodeElement });
         }
     });
 
@@ -28294,9 +28293,7 @@ function refreshPermanentSectionActionLabels(scope = null) {
             }
         }
 
-        setLabel('.permanent-section-search-btn', __getPermanentSectionI18nText(
-            'permanentSectionSearchTitle', '搜索当前的范围', 'Search current scope', lang
-        ));
+        setLabel('.permanent-section-more-btn', lang === 'en' ? 'More actions' : '更多操作');
 
         const fullscreenLabel = __isNodeMaximized(section)
             ? getFullscreenLabel('canvasFullscreenExit', lang)
@@ -47096,6 +47093,7 @@ function exitOrphanedNodeFullscreenState() {
 
 function toggleElementFullscreen(element) {
     if (!element) return;
+    __clearCanvasInfoOverview(element);
     if (__isNodeMaximized(element)) {
         restoreCanvasNodeLayout(element);
     } else {

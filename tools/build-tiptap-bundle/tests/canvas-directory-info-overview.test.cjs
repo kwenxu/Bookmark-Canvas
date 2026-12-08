@@ -61,6 +61,157 @@ test('directory opens the selected permanent or temporary card, materializing a 
   } finally { f.close(); }
 });
 
+test('pinned and regular directory actions locate and fit, including the mini popover', async () => {
+  const f = fixture();
+  try {
+    await frame();
+    const calls = [];
+    f.window.CanvasModule.locateSection = (id, zoom) => calls.push([id, zoom]);
+    for (let depth = 0; depth < 4; depth++) {
+      f.root.querySelectorAll('.canvas-dir-folder:not([open])').forEach(folder => {
+        folder.open = true;
+        folder.dispatchEvent(new f.window.Event('toggle'));
+      });
+      await frame();
+    }
+    const categoryButtons = f.root.querySelectorAll('.canvas-dir-folder-locate[data-node-locate-key]');
+    for (const button of categoryButtons) {
+      assert.ok(!button.dataset.nodeLocateKey.startsWith('folder-'), button.dataset.nodeLocateKey);
+    }
+    const pinned = f.root.querySelector('.canvas-dir-pinned-item[data-pinned-key="temp-split-other-temp1"]');
+    const regular = Array.from(f.root.querySelectorAll('.canvas-dir-folder-locate[data-node-locate-key="temp-split-other-temp1"]'))
+      .find(button => !button.closest('.canvas-dir-pinned-item'));
+    assert.ok(pinned && regular);
+    for (const button of [pinned.querySelector('.canvas-dir-folder-locate'), regular]) {
+      assert.equal(button.getAttribute('aria-label'), '定位并放大');
+      button.click();
+    }
+    f.window.document.getElementById('sidebar').classList.add('mini');
+    pinned.querySelector('.canvas-dir-item-btn').dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+    const mini = f.window.document.querySelector('.sidebar-mini-actions-popover .canvas-dir-folder-locate');
+    assert.ok(mini);
+    assert.equal(mini.getAttribute('aria-label'), '定位并放大');
+    mini.click();
+    assert.deepEqual(calls, [['temp1', 'fit'], ['temp1', 'fit'], ['temp1', 'fit']]);
+    await Promise.resolve();
+  } finally { f.close(); }
+});
+
+test('wide directory actions show their own tooltip and dismiss it on Escape', async () => {
+  const f = fixture();
+  try {
+    await frame();
+    for (let depth = 0; depth < 4; depth++) {
+      f.root.querySelectorAll('.canvas-dir-folder:not([open])').forEach(folder => {
+        folder.open = true;
+        folder.dispatchEvent(new f.window.Event('toggle'));
+      });
+      await frame();
+    }
+    const selectors = [
+      '.canvas-dir-pin-btn', '.canvas-dir-unpin-btn', '.canvas-dir-folder-locate',
+      '.canvas-dir-area-search-btn', '.canvas-dir-info-overview-btn', '.canvas-dir-folder-delete',
+      '.canvas-dir-folder-toggle', '.canvas-dir-pinned-copy-btn'
+    ];
+    for (const selector of selectors) {
+      const button = f.root.querySelector(selector);
+      assert.ok(button, selector);
+      assert.equal(button.tagName, 'BUTTON', selector);
+      button.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+      const tip = f.window.document.querySelector('.canvas-dir-action-tooltip');
+      assert.ok(tip, selector);
+      assert.equal(tip.getAttribute('role'), 'tooltip');
+      assert.equal(tip.textContent, button.getAttribute('aria-label'), selector);
+      assert.equal(button.getAttribute('title'), '');
+      f.window.document.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      assert.equal(f.window.document.querySelector('.canvas-dir-action-tooltip'), null);
+    }
+    const hoverTarget = f.root.querySelector('.canvas-dir-info-overview-btn');
+    const originalTitle = hoverTarget.title;
+    hoverTarget.dispatchEvent(new f.window.MouseEvent('pointerover', { bubbles: true }));
+    const hoverTip = f.window.document.querySelector('.canvas-dir-action-tooltip');
+    hoverTarget.dispatchEvent(new f.window.MouseEvent('pointerout', { bubbles: true, relatedTarget: hoverTip }));
+    hoverTip.dispatchEvent(new f.window.Event('pointerenter'));
+    await new Promise(resolve => setTimeout(resolve, 330));
+    assert.equal(f.window.document.querySelector('.canvas-dir-action-tooltip'), hoverTip);
+    hoverTip.dispatchEvent(new f.window.Event('pointerleave'));
+    await new Promise(resolve => setTimeout(resolve, 330));
+    assert.equal(f.window.document.querySelector('.canvas-dir-action-tooltip'), null);
+    assert.equal(hoverTarget.title, originalTitle);
+    const locate = f.root.querySelector('.canvas-dir-folder-locate');
+    locate.focus();
+    assert.equal(f.window.document.querySelector('.canvas-dir-action-tooltip').textContent, '定位并放大');
+    f.root.querySelector('.canvas-dir-folder-delete').click();
+    await frame();
+    const confirmation = f.root.querySelector('.canvas-dir-folder-delete-confirm, .canvas-dir-folder-delete-current');
+    assert.ok(confirmation);
+    for (const button of confirmation.parentElement.querySelectorAll('button')) {
+      button.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+      assert.equal(f.window.document.querySelector('.canvas-dir-action-tooltip').textContent, button.getAttribute('aria-label'));
+      f.window.document.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
+    f.window.CanvasSidebarDirectory.refresh({ force: true });
+    await frame();
+    assert.equal(f.window.document.querySelector('.canvas-dir-action-tooltip'), null);
+    f.window.document.getElementById('sidebar').classList.add('mini');
+    const pinned = f.root.querySelector('.canvas-dir-pinned-item .canvas-dir-folder-locate');
+    pinned.dispatchEvent(new f.window.Event('pointerover', { bubbles: true }));
+    assert.equal(f.window.document.querySelector('.canvas-dir-action-tooltip'), null);
+    await Promise.resolve();
+  } finally { f.close(); }
+});
+
+test('clicking another directory action dismisses delete confirmation without swallowing the action', async () => {
+  const f = fixture();
+  try {
+    await frame();
+    for (let depth = 0; depth < 4; depth++) {
+      f.root.querySelectorAll('.canvas-dir-folder:not([open])').forEach(folder => {
+        folder.open = true;
+        folder.dispatchEvent(new f.window.Event('toggle'));
+      });
+      await frame();
+    }
+    const tempDelete = f.root.querySelector('.canvas-dir-folder-delete[data-node-delete-key="temp-split-other-temp1"]');
+    assert.ok(tempDelete);
+    tempDelete.click();
+    await frame();
+    assert.ok(f.root.querySelector('.canvas-dir-folder-delete-wrap.is-open'));
+    let located = 0;
+    f.window.CanvasModule.locatePermanent = () => { located++; };
+    const otherLocate = [...f.root.querySelectorAll('.canvas-dir-folder-locate[data-node-locate-key="permanent-main"]')]
+      .find(button => !button.closest('.canvas-dir-pinned-item'));
+    assert.ok(otherLocate);
+    otherLocate.click();
+    assert.equal(located, 1);
+    await frame();
+    assert.equal(f.root.querySelector('.canvas-dir-folder-delete-wrap.is-open'), null);
+    const newDelete = f.root.querySelector('.canvas-dir-folder-delete[data-node-delete-key="temp-split-other-temp1"]');
+    newDelete.click();
+    await frame();
+    const cancel = f.root.querySelector('.canvas-dir-folder-delete-cancel[data-node-delete-key="temp-split-other-temp1"]');
+    assert.ok(cancel);
+    cancel.click();
+    await frame();
+    assert.equal(f.root.querySelector('.canvas-dir-folder-delete-wrap.is-open'), null);
+    await Promise.resolve();
+  } finally { f.close(); }
+});
+
+test('stale pinned target cannot leave the click highlight active', async () => {
+  const f = fixture();
+  try {
+    await frame();
+    const button = f.root.querySelector('.canvas-dir-pinned-item-btn');
+    assert.ok(button);
+    button.dataset.nodeKey = 'missing-target';
+    button.click();
+    assert.ok(button.classList.contains('active'));
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(button.classList.contains('active'), false);
+  } finally { f.close(); }
+});
+
 test('mini sidebar exposes the information view in a pinned card action popover', async () => {
   const f = fixture();
   try {
