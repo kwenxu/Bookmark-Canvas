@@ -4,16 +4,13 @@
     const KEY = 'bcs_maintenance_reminder_v1';
     const MAX_DELAY = 2147483647;
     if (!api?.runtime?.sendMessage || !api?.storage?.onChanged) return;
-    let state, timer, region, toast, announcement, previousFocus, opening = false, refreshing = false, stateVersion = 0;
+    let state, timer, retryTimer, lastReadDay, region, toast, announcement, previousFocus, modalObserver, opening = false, refreshing = false, stateVersion = 0;
     const zh = () => typeof currentLang === 'undefined' || currentLang !== 'en';
     const t = (cn, en) => zh() ? cn : en;
-    const command = async (name, extra = {}) => {
-        const result = await api.runtime.sendMessage({ action: 'bcs-maintenance-reminder', command: name, ...extra });
-        if (!result?.success) throw new Error(result?.error || 'reminder-unavailable');
-        return result.state;
-    };
+    const command = (name, extra = {}) => root.BookmarkCanvasMaintenanceStore.send(name, extra);
     function hide(restoreFocus = false) {
         if (!toast) return;
+        modalObserver?.disconnect();
         const focused = toast.contains(document.activeElement);
         if (typeof toast.hidePopover === 'function' && toast.matches(':popover-open')) toast.hidePopover();
         toast.hidden = true;
@@ -25,6 +22,7 @@
             previousFocus = document.activeElement;
             toast.hidden = false;
             if (typeof toast.showPopover === 'function') toast.showPopover();
+            modalObserver.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['open'] });
             const message = t('定期清理提醒已到期，可按需查看未收藏书签的追踪记录。', 'Your scheduled cleanup reminder is due. Review tracking records for unbookmarked URLs if needed.');
             if (typeof document.ariaNotify === 'function') document.ariaNotify(`${message} ${t('有可用操作。', 'Actions available.')}`);
             else announcement.textContent = `${message} ${t('有可用操作。', 'Actions available.')}`;
@@ -34,7 +32,7 @@
         clearTimeout(timer);
         if (!state) return;
         if (state.enabled === false || !Number.isFinite(state.nextDueAt)) { hide(true); return; }
-        const delay = state.nextDueAt - Date.now();
+        const delay = root.BookmarkCanvasMaintenanceStore.dayStart(state.nextDueAt) - Date.now();
         if (delay <= 0) show();
         else {
             hide(true);
@@ -45,8 +43,14 @@
         if (refreshing) return;
         refreshing = true;
         const version = stateVersion;
-        try { const result = await command('read'); if (version === stateVersion) { state = result; update(); } }
-        catch (error) { console.warn('[Maintenance reminder]', error); timer = setTimeout(refresh, 60000); }
+        try {
+            const result = await command('read');
+            clearTimeout(retryTimer);
+            lastReadDay = new Date().toDateString();
+            if (version === stateVersion) { state = result; update(); }
+            if (!state) retryTimer = setTimeout(refresh, 60000);
+        }
+        catch (error) { console.warn('[Maintenance reminder]', error); clearTimeout(retryTimer); retryTimer = setTimeout(refresh, 60000); }
         finally { refreshing = false; }
     }
     function build() {
@@ -81,7 +85,7 @@
         acknowledge.addEventListener('click', async () => {
             acknowledge.disabled = true;
             try {
-                const result = await command('acknowledge', { nextDueAt: state.nextDueAt, revision: state.revision || 0 });
+                const result = await command('acknowledge-day', { nextDueAt: state.nextDueAt, revision: state.revision || 0 });
                 state = result; update();
             } catch (_) { error.textContent = t('确认失败，请重试。', 'Unable to acknowledge. Please try again.'); }
             finally { acknowledge.disabled = false; }
@@ -91,12 +95,17 @@
             if (area !== 'local' || !changes[KEY]) return;
             stateVersion++; state = changes[KEY].newValue; update();
         });
-        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            // A live page receives setting changes directly; avoid repeated storage reads on the same day.
+            if (!state || lastReadDay !== new Date().toDateString()) refresh();
+            else if (state.enabled !== false && root.BookmarkCanvasMaintenanceStore.dayStart(state.nextDueAt) <= Date.now()) update();
+        });
         document.addEventListener('close', event => { if (event.target instanceof HTMLDialogElement) update(); }, true);
         // A modal makes outside controls inert; keep the reminder pending until it closes.
-        new MutationObserver(() => {
+        modalObserver = new MutationObserver(() => {
             if (document.querySelector('dialog:modal')) hide();
-        }).observe(document.body, { attributes: true, subtree: true, attributeFilter: ['open'] });
+        });
         refresh();
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build, { once: true });

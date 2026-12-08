@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
 const { JSDOM } = require('jsdom');
+const { createLockManager } = require('./helpers/mock-lock-manager.cjs');
 
 const historyRoot = path.resolve(__dirname, '../../../Bookmark-Canvas-main/history_html');
 const canonicalSrc = fs.readFileSync(path.join(historyRoot, 'tracking/canonical_url.js'), 'utf8');
@@ -33,6 +34,7 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     bcs_time_tracking_settings: { enabled: true, metricMode: 'composite' },
     bcs_time_tracking_blocked: { domains: [], folders: [], bookmarks: [] }
   };
+  let backgroundUnsupported = false;
   let reminderState = { enabled: true, intervalMonths: 6, initializedAt: now - 86400000, lastAcknowledgedAt: null, nextDueAt: now + 86400000 };
   const downloads = [];
   let tick;
@@ -106,8 +108,12 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     },
     runtime: {
       sendMessage: async (msg) => {
+        if (msg.action === 'bcs-maintenance-reminder' && backgroundUnsupported) return { success: false, error: 'Unsupported action' };
         if (msg.action === 'bcs-maintenance-reminder') {
-          if (msg.command === 'configure') reminderState = { ...reminderState, enabled: msg.enabled, intervalMonths: msg.intervalMonths, nextDueAt: msg.enabled ? now + 86400000 : null };
+          if (msg.command === 'configure' || msg.command === 'configure-patch') {
+            reminderState = { ...reminderState, ...(msg.enabled === undefined ? {} : { enabled: msg.enabled }), ...(msg.intervalMonths === undefined ? {} : { intervalMonths: msg.intervalMonths }) };
+            reminderState.nextDueAt = reminderState.enabled ? now + 86400000 : null;
+          }
           return { success: true, state: structuredClone(reminderState) };
         }
         if (msg.command === 'settings-update') Object.assign(storage.bcs_time_tracking_settings, msg.update);
@@ -153,6 +159,8 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
   ctx.globalThis = window;
   vm.runInContext(canonicalSrc, ctx);
   vm.runInContext(clientSrc, ctx);
+  Object.defineProperty(window.navigator, 'locks', { value: createLockManager() });
+  vm.runInContext(fs.readFileSync(path.join(historyRoot, 'maintenance_reminder_store.js'), 'utf8'), ctx);
   // Dynamic import() inside VM needs importModuleDynamically; pre-seed core module import via Function override if needed
   const coreModule = await import(pathToFileURL(path.join(historyRoot, 'tracking/time_tracking_core.js')).href);
   const patchedManage = manageSrc.replace("import('./tracking/time_tracking_core.js')", 'Promise.resolve(window.__testTrackingCore)');
@@ -325,23 +333,55 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
     const reminder = modal.querySelector('.info-reminder-settings');
     assert.match(reminder.textContent, /上次确认 \/ 首次开始/);
     assert.equal(reminder.querySelectorAll('.info-manage-kv-row').length, 2);
+    for (const value of reminder.querySelectorAll('.info-manage-kv-value')) {
+      assert.doesNotMatch(value.textContent, /\d:\d\d/, 'reminder dates do not include a time');
+    }
     assert.equal(reminder.querySelector('input[type=checkbox]').checked, true, 'recurring reminders are enabled by default');
     assert.match(reminder.textContent, /下次提醒/);
     assert.equal(reminder.querySelector('input[type=number]').value, '6');
     const months = reminder.querySelector('input[type=number]');
     months.value = '12'; months.dispatchEvent(new window.Event('input'));
-    reminder.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    months.dispatchEvent(new window.Event('change'));
     await new Promise(r => setTimeout(r, 20));
     assert.equal(reminderState.intervalMonths, 12);
-    assert.match(reminder.textContent, /提醒设置已保存/);
+    assert.match(reminder.textContent, /已自动保存/);
+    assert.doesNotMatch(reminder.textContent, /保存设置/);
     const toggle = reminder.querySelector('input[type=checkbox]');
     toggle.checked = false; toggle.dispatchEvent(new window.Event('change'));
-    reminder.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
     await new Promise(r => setTimeout(r, 20));
     assert.equal(reminderState.enabled, false);
     assert.match(reminder.textContent, /已关闭/);
+    for (const value of [true, false, true]) {
+      toggle.checked = value; toggle.dispatchEvent(new window.Event('change'));
+    }
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(reminderState.enabled, true, 'rapid changes retain the latest switch value');
+    assert.equal(toggle.checked, true);
+    months.value = '121'; months.dispatchEvent(new window.Event('input')); months.dispatchEvent(new window.Event('change'));
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(reminderState.intervalMonths, 12, 'invalid values are not saved');
+    assert.equal(months.getAttribute('aria-invalid'), 'true');
+    months.value = '3'; months.dispatchEvent(new window.Event('input')); months.dispatchEvent(new window.Event('change'));
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(reminderState.intervalMonths, 3);
+    assert.equal(months.hasAttribute('aria-invalid'), false);
 
 
+    // Manual upgrade: new page with an old background that rejects the new action.
+    backgroundUnsupported = true;
+    delete storage.bcs_maintenance_reminder_v1;
+    await window.CanvasInfoManage.open({ section: 'maintenance' });
+    await new Promise(r => setTimeout(r, 20));
+    const fallback = modal.querySelector('.info-reminder-settings');
+    const fallbackToggle = fallback.querySelector('input[type=checkbox]');
+    assert.equal(fallbackToggle.disabled, false, 'unsupported old worker does not leave the switch disabled');
+    assert.equal(fallbackToggle.checked, true);
+    assert.ok(storage.bcs_maintenance_reminder_v1.initializedAt, 'manual upgrade initializes a real start date');
+    fallbackToggle.checked = false;
+    fallbackToggle.dispatchEvent(new window.Event('change'));
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(storage.bcs_maintenance_reminder_v1.enabled, false, 'switch saves despite old background');
+    assert.match(fallback.textContent, /已关闭/);
     modal.close();
     assert.equal(openSourceOpened, 0);
   } finally {

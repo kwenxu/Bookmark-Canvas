@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { createLockManager } = require('./helpers/mock-lock-manager.cjs');
 const root = path.resolve(__dirname, '../../../Bookmark-Canvas-main');
 const event = () => ({ listeners: [], addListener(listener) { this.listeners.push(listener); } });
 
@@ -11,10 +12,11 @@ test('actual background listeners return the reminder response instead of unsupp
     const api = { runtime: { id: 'test', onMessage: event(), onInstalled: event(), onStartup: event(), getURL: path => `chrome-extension://test/${path}` },
         storage: { local: { async get(key) { return { [key]: values[key] }; }, async set(data) { Object.assign(values, structuredClone(data)); } }, onChanged: changes },
         bookmarks: {}, windows: {}, tabs: {} };
-    const context = vm.createContext({ chrome: api, console, setTimeout, clearTimeout, URL, Date, Promise, structuredClone });
+    const context = vm.createContext({ chrome: api, navigator: { locks: createLockManager() }, console, setTimeout, clearTimeout, URL, Date, Promise, structuredClone });
     context.globalThis = context;
     // The real background router registers alongside the dedicated reminder listener.
-    const reminder = fs.readFileSync(path.join(root, 'maintenance_reminder_bg.js'), 'utf8');
+    vm.runInContext(fs.readFileSync(path.join(root, 'history_html/maintenance_reminder_store.js'), 'utf8'), context);
+    const reminder = fs.readFileSync(path.join(root, 'maintenance_reminder_bg.js'), 'utf8').replace(/^import .*;\s*$/gm, '');
     vm.runInContext(`(function () {\n${reminder}\n})()`, context);
     const background = fs.readFileSync(path.join(root, 'background.js'), 'utf8').replace(/^import .*;\s*$/gm, '');
     vm.runInContext(background, context);

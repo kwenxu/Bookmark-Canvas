@@ -8906,16 +8906,32 @@ body.dark-mode .info-manage-state-dialog {
 }
 .maintenance-reminder[hidden] { display: none; }
 .maintenance-reminder p { margin: 6px 0 10px; }
-.maintenance-reminder-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.maintenance-reminder-actions button { padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.maintenance-reminder-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.maintenance-reminder-actions button {
+    padding: 6px 10px;
+    border: 1px solid var(--border-color, #cbd5e1);
+    border-radius: 6px;
+    background: var(--bg-primary, #fff);
+    color: var(--text-primary, #222);
+    font: inherit;
+    cursor: pointer;
+}
+.maintenance-reminder-actions button:hover:not(:disabled) { background: var(--bg-hover, #f1f5f9); }
+.maintenance-reminder-actions button:first-child {
+    border-color: var(--accent-primary, #2563eb);
+    background: var(--accent-primary, #2563eb);
+    color: #fff;
+}
+.maintenance-reminder-actions button:first-child:hover:not(:disabled) { filter: brightness(.92); }
 .maintenance-reminder-actions button:focus-visible { outline: 2px solid var(--accent-primary, #2563eb); outline-offset: 2px; }
 .maintenance-reminder .maintenance-reminder-error { margin: 4px 0 0; color: #dc2626; }
 .maintenance-reminder-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 480px) { .maintenance-reminder { inset: auto 8px 8px; width: auto; max-width: none; } }
 
 .info-reminder-toggle, .info-reminder-interval { display: inline-flex; align-items: center; gap: 7px; }
-.info-reminder-toggle { flex-basis: 100%; }
 .info-reminder-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
-.info-reminder-interval input { width: 5em; min-width: 0; padding: 5px 7px; }
+.info-reminder-interval input { width: 5em; min-width: 0; padding: 5px 7px; text-align: center; appearance: textfield; }
+.info-reminder-interval input::-webkit-inner-spin-button,
+.info-reminder-interval input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .info-reminder-status:empty { display: none; }
 .info-reminder-status { margin: 8px 0 0; font-size: 12px; color: var(--text-secondary, inherit); }

@@ -1451,11 +1451,7 @@
     }
 
     let reminderSettingsUpdate = null;
-    const reminderCommand = async (command, values = {}) => {
-        const result = await api().runtime.sendMessage({ action: 'bcs-maintenance-reminder', command, ...values });
-        if (!result?.success || !result.state) throw new Error(result?.error || 'reminder-unavailable');
-        return result.state;
-    };
+    const reminderCommand = (command, values = {}) => root.BookmarkCanvasMaintenanceStore.send(command, values);
     function renderReminderSettings(parent) {
         const card = node('section', '', parent, 'info-manage-card info-reminder-settings');
         const head = node('div', '', card, 'info-manage-card-header');
@@ -1472,8 +1468,6 @@
         const intervalLabel = node('label', t('每隔', 'Every'), form, 'info-reminder-interval');
         const months = node('input', '', intervalLabel); months.type = 'number'; months.name = 'intervalMonths'; months.min = '1'; months.max = '120'; months.step = '1'; months.required = true; months.disabled = true; months.setAttribute('aria-describedby', 'info-reminder-range');
         intervalLabel.append(document.createTextNode(t('个月', 'months')));
-        const save = button(t('保存设置', 'Save'), form, null, 'info-manage-btn is-secondary');
-        save.type = 'submit'; save.disabled = true;
         node('p', t('周期范围：1–120 个月。', 'Interval: 1–120 months.'), card, 'info-manage-row-desc').id = 'info-reminder-range';
         const info = node('div', '', card, 'info-manage-kv-list');
         const rows = [];
@@ -1482,38 +1476,64 @@
             node('span', name, row, 'info-manage-kv-label');
             rows.push(node('span', '—', row, 'info-manage-kv-value'));
         }
-        node('p', t('以计算起点为准，确认提醒后更新起点；按自然月计算；日期不存在时取当月最后一天。修改后若已到期，提醒会立即出现。', 'Intervals use calendar months from the cycle start, reset on acknowledgement and clamped to month end. If the new date is past due, a reminder appears immediately.'), card, 'info-manage-row-desc');
+        node('p', t('确认提醒后更新起点；按自然月计算，日期不存在时取当月最后一天。到期当天打开画布即可提醒。', 'Intervals use calendar months from the last acknowledgement, clamped to month end. The reminder is available on the due date.'), card, 'info-manage-row-desc');
         const status = node('p', '', card, 'info-reminder-status'); status.setAttribute('role', 'status');
-        let dirty = false, revision = 0, currentState = null;
-        const date = value => value ? new Date(value).toLocaleString(isZh() ? 'zh-CN' : 'en-US') : '';
+        let enabledDirty = false, monthsDirty = false, revision = 0, stateRevision = -1, latestState, monthTimer;
+        let enabledEdit = 0, monthsEdit = 0;
+        let saveQueue = Promise.resolve();
+        const date = value => value ? new Date(value).toLocaleDateString(isZh() ? 'zh-CN' : 'en-US') : '';
         const update = state => {
             if (!card.isConnected || !state) return;
-            revision++; currentState = state;
+            if ((state.revision || 0) < stateRevision) return;
+            stateRevision = state.revision || 0; latestState = state;
+            revision++;
             const base = state.lastAcknowledgedAt || state.cycleStartedAt || state.initializedAt;
             rows[0].textContent = date(base) || t('旧版本未记录', 'Not recorded by previous version');
-            rows[1].textContent = !state.enabled ? t('已关闭', 'Off') : `${date(state.nextDueAt)}${state.nextDueAt <= Date.now() ? t('（已到期）', ' (due)') : ''}`;
-            if (!dirty) { enabled.checked = state.enabled; months.value = String(state.intervalMonths); }
-            enabled.disabled = false; months.disabled = !enabled.checked; save.disabled = false;
+            rows[0].title = state.initializationSource === 'upgrade' && !state.lastAcknowledgedAt
+                ? t('这是升级后开始记录的日期；旧的下一次提醒日期保持不变。', 'This date was recorded after upgrading; the existing due date was preserved.') : '';
+            if (state.initializationSource === 'upgrade' && !state.lastAcknowledgedAt) rows[0].textContent += t('（升级后记录）', ' (recorded after upgrade)');
+            rows[1].textContent = !state.enabled ? t('已关闭', 'Off') : `${date(state.nextDueAt)}${root.BookmarkCanvasMaintenanceStore.dayStart(state.nextDueAt) <= Date.now() ? t('（已到期）', ' (due)') : ''}`;
+            if (!enabledDirty) enabled.checked = state.enabled;
+            if (!monthsDirty) months.value = String(state.intervalMonths);
+            enabled.disabled = false; months.disabled = !enabled.checked;
         };
         reminderSettingsUpdate = update;
-        enabled.addEventListener('change', () => { dirty = true; months.disabled = !enabled.checked; });
-        months.addEventListener('input', () => { dirty = true; months.removeAttribute('aria-invalid'); status.textContent = ''; });
-        form.addEventListener('submit', async event => {
-            event.preventDefault();
-            const intervalMonths = enabled.checked ? Number(months.value) : currentState?.intervalMonths;
-            if (!Number.isInteger(intervalMonths) || intervalMonths < 1 || intervalMonths > 120) {
-                status.textContent = t('请输入 1 至 120 的整数。', 'Enter a whole number from 1 to 120.');
-                months.setAttribute('aria-invalid', 'true'); months.focus();
+        const savePatch = patch => {
+            const edit = Object.hasOwn(patch, 'enabled') ? enabledEdit : monthsEdit;
+            saveQueue = saveQueue.then(async () => {
+                try {
+                    const state = await reminderCommand('configure-patch', patch);
+                    if (Object.hasOwn(patch, 'enabled') && edit === enabledEdit) enabledDirty = false;
+                    if (Object.hasOwn(patch, 'intervalMonths') && edit === monthsEdit) monthsDirty = false;
+                    update((state.revision || 0) < stateRevision ? latestState : state);
+                    status.textContent = t('已自动保存。', 'Saved automatically.');
+                } catch (_) { status.textContent = t('保存失败，请重新修改以重试。', 'Could not save. Change the setting to retry.'); }
+            });
+        };
+        const saveMonths = (showError = false) => {
+            clearTimeout(monthTimer);
+            if (!monthsDirty) return;
+            const value = months.value === '' ? NaN : Number(months.value);
+            if (!Number.isInteger(value) || value < 1 || value > 120) {
+                if (showError) {
+                    status.textContent = t('请输入 1 至 120 的整数。', 'Enter a whole number from 1 to 120.');
+                    months.setAttribute('aria-invalid', 'true');
+                }
                 return;
             }
-            save.disabled = true;
-            try {
-                const state = await reminderCommand('configure', { enabled: enabled.checked, intervalMonths });
-                dirty = false; update(state);
-                status.textContent = t('提醒设置已保存。', 'Reminder settings saved.');
-            } catch (_) { status.textContent = t('保存失败，请重试。', 'Could not save. Please try again.'); }
-            finally { save.disabled = false; }
+            savePatch({ intervalMonths: value });
+        };
+        enabled.addEventListener('change', () => {
+            enabledEdit++; enabledDirty = true; months.disabled = !enabled.checked;
+            savePatch({ enabled: enabled.checked });
         });
+        months.addEventListener('input', () => {
+            monthsEdit++; monthsDirty = true; months.removeAttribute('aria-invalid'); status.textContent = '';
+            clearTimeout(monthTimer); monthTimer = setTimeout(() => saveMonths(), 700);
+        });
+        months.addEventListener('change', () => saveMonths(true));
+        months.addEventListener('blur', () => saveMonths(true));
+        form.addEventListener('submit', event => { event.preventDefault(); saveMonths(true); });
         const startRevision = revision;
         reminderCommand('read').then(state => { if (startRevision === revision) update(state); }).catch(() => {
             if (card.isConnected) status.textContent = t('提醒设置加载失败，请重新打开。', 'Unable to load reminder settings. Reopen to retry.');

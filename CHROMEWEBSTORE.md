@@ -80,6 +80,10 @@ Homepage: https://github.com/Browser-bookmark-hub/Bookmark-Canvas
 
 | Source version | Date | Change | Status |
 | --- | --- | --- | --- |
+| 1.5.0 working tree | 2026-12-08 | Show cleanup reminder dates without times and reduce repeated checks when returning to the canvas | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Refine cleanup reminder actions and reduce inactive reminder work | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Save cleanup reminder settings automatically and streamline the reminder controls | Draft; no store submission |
+| 1.5.0 working tree | 2026-12-08 | Restore cleanup reminder settings and dates after manual upgrades | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Configure or disable the cleanup reminder and display its start, last acknowledgement, and next date | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Add a six-month reminder to review unbookmarked tracking records, with direct access to manual cleanup | Draft; no store submission |
 | 1.5.0 working tree | 2026-12-08 | Rename Records & Tracking; combine tracking controls and rankings; clarify visit and time cleanup and add state explanation | Draft; no store submission |
