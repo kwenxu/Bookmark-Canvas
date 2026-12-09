@@ -45,6 +45,19 @@ function harness() {
 const item = (id, dateAdded, extra = {}) => ({ id, dateAdded, source: 'temporary', sectionId: 'pinned', type: 'bookmark-item', nodeType: 'bookmark', title: id, url: `https://${id}.example/`, ...extra });
 const ids = items => Array.from(items, x => x.id);
 
+test('title sort controls share table sorting and clear only the title sort', () => {
+  const h = harness();
+  try {
+    h.api.setTitleSort('asc');
+    assert.deepEqual(JSON.parse(JSON.stringify(h.api.tableSort())), [{ column: 'title', dir: 'asc' }]);
+    h.api.setTitleSort('desc');
+    assert.deepEqual(JSON.parse(JSON.stringify(h.api.tableSort())), [{ column: 'title', dir: 'desc' }]);
+    h.api.setTitleSort('clear');
+    assert.deepEqual(JSON.parse(JSON.stringify(h.api.tableSort())), []);
+    assert.equal(h.api.state().sort, 'default');
+  } finally { h.close(); }
+});
+
 test('domain matching uses the same AND semantics for tag, note and ordinary tokens as bookmark search', () => {
   const h = harness();
   try {

@@ -716,6 +716,22 @@
         return (s.tableSorters || [{ column: s.sort === 'table' ? s.tableField : s.sort, dir: s.dir }])
             .map(sorter => ({ column: sorter.column, dir: sorter.dir }));
     }
+    function setTitleSort(direction) {
+        if (mode() !== 'bookmark') return;
+        const s = state('bookmark');
+        const existing = tableSort().filter(sorter => sorter.column !== 'title');
+        const next = direction === 'asc' || direction === 'desc'
+            ? [{ column: 'title', dir: direction }]
+            : existing;
+        s.sort = next.length ? 'table' : 'default';
+        s.tableField = next.length ? next[0].column : null;
+        s.dir = next.length ? next[0].dir : 'desc';
+        s.tableSorters = next.length ? next : null;
+        s.manualSort = !!next.length;
+        s.commandSort = false;
+        s.savedSort = null;
+        changed({ clearSelection: false });
+    }
     function syncTable(table) {
         if (mode() !== 'bookmark' || !table) return;
         const desired = tableSort();
@@ -732,6 +748,7 @@
         // Data replacement also emits sorting events. Only a header gesture is
         // an instruction to change shared search ordering.
         const handleHeader = event => {
+            if (event.target.closest('.canvas-search-title-settings-btn')) return;
             const header = event.target.closest('.tabulator-col.tabulator-sortable');
             if (!header || (event.type === 'keydown' && !['Enter', ' '].includes(event.key))) return;
             global.setTimeout(() => {
@@ -793,5 +810,5 @@
     }, true);
     global.addEventListener('resize', reposition);
     global.addEventListener('scroll', reposition, true);
-    global.CanvasSearchFilters = { metricOptions, metricLabel, state, active, syncCommand, statsErrorMessage, reposition, countBounds, countIndex, statsReady, prepareStats, countLabel, countRange, range, inRange, signature, needsStats, begin, filterIndex, domainIndex, domainLocations, pruneTree, prunePayload, snapshot, locationAllowed, sortResults, compare, buttonHtml, chipsHtml, close, changed, scheduleRefresh, tableSort, syncTable, bindTable };
+    global.CanvasSearchFilters = { metricOptions, metricLabel, state, active, syncCommand, statsErrorMessage, reposition, countBounds, countIndex, statsReady, prepareStats, countLabel, countRange, range, inRange, signature, needsStats, begin, filterIndex, domainIndex, domainLocations, pruneTree, prunePayload, snapshot, locationAllowed, sortResults, compare, buttonHtml, chipsHtml, close, changed, scheduleRefresh, tableSort, setTitleSort, syncTable, bindTable };
 })(window);

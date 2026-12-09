@@ -751,6 +751,152 @@ function isSearchPanelGridView() {
     return !!(searchUiState && searchUiState.viewMode === 'grid');
 }
 
+const SEARCH_BOOKMARK_TITLE_ACTION_KEY = 'canvasSearchBookmarkTitleAction';
+
+function getSearchBookmarkTitleAction() {
+    try { return localStorage.getItem(SEARCH_BOOKMARK_TITLE_ACTION_KEY) === 'locate' ? 'locate' : 'open'; }
+    catch (_) { return 'open'; }
+}
+
+function setSearchBookmarkTitleAction(action) {
+    try { localStorage.setItem(SEARCH_BOOKMARK_TITLE_ACTION_KEY, action === 'locate' ? 'locate' : 'open'); } catch (_) { }
+}
+
+function bindSearchBookmarkTitleSettings(container, isZh) {
+    const header = container.querySelector('.tabulator-col[tabulator-field="title"] .tabulator-col-title');
+    if (!header || header.querySelector('.canvas-search-title-settings-btn')) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'canvas-search-title-settings-btn';
+    button.setAttribute('aria-label', isZh ? '标题设置' : 'Title settings');
+    button.setAttribute('aria-expanded', 'false');
+    button.title = isZh ? '标题设置' : 'Title settings';
+    button.innerHTML = '<i class="fas fa-cog" aria-hidden="true"></i>';
+    const label = document.createElement('span');
+    label.className = 'canvas-search-title-header-label';
+    while (header.firstChild) label.appendChild(header.firstChild);
+    header.appendChild(label);
+    label.appendChild(button);
+    button.addEventListener('mousedown', event => event.stopPropagation());
+    button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const existing = document.getElementById('canvasSearchTitleSettings');
+        if (existing) { existing._close?.(); return; }
+        const menu = document.createElement('div');
+        menu.id = 'canvasSearchTitleSettings';
+        menu.className = 'canvas-search-title-settings';
+        // A top-layer popover stays above the search panel even when it has its own stacking context.
+        if (typeof menu.showPopover === 'function') menu.setAttribute('popover', 'manual');
+        menu.setAttribute('role', 'group');
+        menu.setAttribute('aria-label', isZh ? '标题设置' : 'Title settings');
+        const action = getSearchBookmarkTitleAction();
+        const sorters = window.CanvasSearchFilters?.tableSort?.() || [];
+        const titleSort = sorters.find(sorter => sorter.column === 'title');
+        const titleSortDirection = titleSort && (titleSort.dir === 'asc' || titleSort.dir === 'desc') ? titleSort.dir : 'clear';
+        menu.innerHTML = `<fieldset><legend><span>${isZh ? '书签标题点击' : 'Bookmark title action'}</span><button type="button" class="canvas-search-title-help-btn" aria-label="${isZh ? '书签标题点击设置说明' : 'About bookmark title action'}" aria-expanded="false" aria-describedby="canvasSearchTitleActionHelp"><i class="fas fa-question-circle" aria-hidden="true"></i></button></legend>
+            <label><input type="radio" name="canvas-search-title-action" value="open" ${action === 'open' ? 'checked' : ''}> ${isZh ? '打开网页' : 'Open page'}</label>
+            <label><input type="radio" name="canvas-search-title-action" value="locate" ${action === 'locate' ? 'checked' : ''}> ${isZh ? '定位到画布' : 'Locate on canvas'}</label>
+        </fieldset><fieldset><legend>${isZh ? '标题排序' : 'Title sort'}</legend>
+            <label><input type="radio" name="canvas-search-title-sort" value="asc" ${titleSortDirection === 'asc' ? 'checked' : ''}> A → Z</label>
+            <label><input type="radio" name="canvas-search-title-sort" value="desc" ${titleSortDirection === 'desc' ? 'checked' : ''}> Z → A</label>
+            <label><input type="radio" name="canvas-search-title-sort" value="clear" ${titleSortDirection === 'clear' ? 'checked' : ''}> ${isZh ? '不按标题排序' : 'No title sort'}</label>
+        </fieldset>`;
+        document.body.appendChild(menu);
+        if (typeof menu.showPopover === 'function') menu.showPopover();
+        const helpButton = menu.querySelector('.canvas-search-title-help-btn');
+        const help = document.createElement('div');
+        help.id = 'canvasSearchTitleActionHelp';
+        help.className = 'canvas-search-title-help';
+        help.setAttribute('role', 'tooltip');
+        help.textContent = isZh ? '此设置也适用于网格视图中的书签标题。' : 'This setting also applies to bookmark titles in grid view.';
+        help.hidden = true;
+        if (typeof help.showPopover === 'function') help.setAttribute('popover', 'manual');
+        document.body.appendChild(help);
+        let helpHideTimer = null;
+        const hideHelp = () => {
+            clearTimeout(helpHideTimer);
+            if (!help.hidden && typeof help.hidePopover === 'function') help.hidePopover();
+            help.hidden = true;
+            helpButton.setAttribute('aria-expanded', 'false');
+        };
+        const showHelp = () => {
+            clearTimeout(helpHideTimer);
+            if (!help.hidden) return;
+            help.hidden = false;
+            if (typeof help.showPopover === 'function') help.showPopover();
+            const anchor = helpButton.getBoundingClientRect();
+            const width = help.offsetWidth;
+            const height = help.offsetHeight;
+            const right = anchor.right + 8;
+            const left = right + width <= window.innerWidth - 8 ? right : anchor.left - width - 8;
+            help.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`;
+            help.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - height - 8))}px`;
+            helpButton.setAttribute('aria-expanded', 'true');
+        };
+        const scheduleHideHelp = () => {
+            clearTimeout(helpHideTimer);
+            helpHideTimer = setTimeout(() => {
+                if (!helpButton.matches(':focus') && !helpButton.matches(':hover') && !help.matches(':hover')) hideHelp();
+            }, 160);
+        };
+        helpButton.addEventListener('pointerenter', showHelp);
+        helpButton.addEventListener('pointerleave', scheduleHideHelp);
+        helpButton.addEventListener('focus', showHelp);
+        helpButton.addEventListener('blur', scheduleHideHelp);
+        help.addEventListener('pointerenter', () => clearTimeout(helpHideTimer));
+        help.addEventListener('pointerleave', scheduleHideHelp);
+        const rect = button.getBoundingClientRect();
+        menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+        menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
+        button.setAttribute('aria-expanded', 'true');
+        const close = (restoreFocus = false) => {
+            hideHelp();
+            help.remove();
+            menu.remove();
+            button.setAttribute('aria-expanded', 'false');
+            document.removeEventListener('pointerdown', outside, true);
+            document.removeEventListener('keydown', keydown, true);
+            if (restoreFocus && button.isConnected) button.focus();
+        };
+        menu._close = close;
+        const outside = e => { if (!menu.contains(e.target) && !button.contains(e.target) && !help.contains(e.target)) close(); };
+        const keydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!help.hidden) hideHelp(); else close(true); } };
+        document.addEventListener('pointerdown', outside, true);
+        document.addEventListener('keydown', keydown, true);
+        for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'dblclick', 'contextmenu']) {
+            menu.addEventListener(type, e => e.stopPropagation());
+        }
+        menu.addEventListener('change', e => {
+            if (e.target.name === 'canvas-search-title-action') setSearchBookmarkTitleAction(e.target.value);
+            if (e.target.name === 'canvas-search-title-sort') {
+                const sort = e.target.value;
+                close(true);
+                if (window.CanvasSearchFilters && typeof window.CanvasSearchFilters.setTitleSort === 'function') {
+                    window.CanvasSearchFilters.setTitleSort(sort);
+                }
+            }
+        });
+        menu.addEventListener('click', e => {
+            e.stopPropagation();
+            if (e.target.closest('.canvas-search-title-help-btn')) {
+                if (help.hidden) showHelp();
+                else if (e.detail === 0) hideHelp();
+            }
+        });
+        menu.querySelector('input:checked')?.focus();
+    });
+}
+
+function getSearchBookmarkTitleUrl(data) {
+    if (!data) return '';
+    const item = data.rawItem || data;
+    const resultType = ['bookmark-item', 'bookmark-group'].includes(data.type) ? data.type : item.type;
+    if (resultType !== 'bookmark-item' && resultType !== 'bookmark-group') return '';
+    if (data.isFolder || data.nodeType === 'folder' || item.isFolder || item.nodeType === 'folder' || item.type === 'folder') return '';
+    return String(data.url || item.url || '').trim();
+}
+
 function isSearchPanelTableView() {
     return !!(searchUiState && (searchUiState.viewMode === 'table' || !searchUiState.viewMode));
 }
@@ -4181,8 +4327,24 @@ function handleSearchResultsPanelClick(e) {
         return;
     }
 
+    const gridBookmarkTitle = isSearchPanelGridView() && e.target.closest('.search-result-bookmark-title-text:not(.search-result-domain-title-text)');
+    if (gridBookmarkTitle) {
+        const row = gridBookmarkTitle.closest('.search-result-item');
+        const idx = row ? parseInt(row.getAttribute('data-index') || '-1', 10) : -1;
+        const item = idx >= 0 && Array.isArray(searchUiState.results) ? searchUiState.results[idx] : null;
+        if (item && (item.type === 'bookmark-item' || item.type === 'bookmark-group')) {
+            e.preventDefault();
+            e.stopPropagation();
+            const url = getSearchBookmarkTitleUrl(item);
+            if (url && getSearchBookmarkTitleAction() === 'open') openSearchResultExternalUrl(url);
+            else activateSearchResult(idx);
+            return;
+        }
+    }
+
     const domainChildItem = e.target.closest('.search-result-item.domain-child');
     if (domainChildItem && !e.target.closest('.search-result-link-row a, .search-result-badge-interactive, .search-loc-chip')) {
+        if (isSearchPanelGridView()) return;
         try {
             e.preventDefault();
             e.stopPropagation();
@@ -4364,6 +4526,8 @@ function handleSearchResultsPanelClick(e) {
     if (!itemEl) return;
 
     const itemType = String(itemEl.getAttribute('data-type') || '').trim();
+    if (isSearchPanelGridView() && !e.target.closest('.search-result-bookmark-title-text, .canvas-grid-card-title, .canvas-grid-type-prefix')
+        && !['tag-browser-color', 'tag-browser-tag', 'note-browser-color', 'note-browser-note', 'note-browser-bucket'].includes(itemType)) return;
     if (isSearchPanelGridView() && itemType === 'domain-group') {
         try {
             e.preventDefault();
@@ -24551,6 +24715,7 @@ function feedCanvasSearchTabulatorData(containerEl, displayResults, renderQuery,
             updateCanvasTabulatorLoadMoreRow(remain, isZh);
             setupCanvasTabulatorIndexHeaderProtection(canvasSearchTabulatorInstance);
             bindCanvasTabulatorHeaderContextMenu(containerEl, activeMode, isZh);
+            if (activeMode === 'bookmark') bindSearchBookmarkTitleSettings(containerEl, isZh);
             bindCanvasTabulatorColumnMoveEnhancements(canvasSearchTabulatorInstance, containerEl, activeMode);
             bindCanvasTabulatorTopScrollbarEvents();
             syncCanvasTabulatorTopScrollbar();
@@ -26248,7 +26413,7 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
                 sorter: (a, b, aRow, bRow, col, dir) => compareCanvasSearchNaturalText(a, b, dir),
                 cellClick: async (e, cell) => {
                     if (handleCanvasTabulatorCellClickSelectionGuard(e, cell)) return;
-                    if (e.target.closest('.search-loc-chip, .canvas-table-loc-more-btn, .canvas-grid-location-more-btn, a, button')) return;
+                    if (!e.target.closest('.canvas-table-title-text, .canvas-grid-type-prefix')) return;
                     const d = cell.getData();
                     if (!d || !d.rawItem) return;
                     e._canvasHandled = true;
@@ -26426,7 +26591,7 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
                 sorter: (a, b, aRow, bRow, col, dir) => compareCanvasSearchNaturalText(a, b, dir),
                 cellClick: async (e, cell) => {
                     if (handleCanvasTabulatorCellClickSelectionGuard(e, cell)) return;
-                    if (e.target.closest('.search-loc-chip, .canvas-table-loc-more-btn, .canvas-grid-location-more-btn, a, button')) return;
+                    if (!e.target.closest('.canvas-table-title-text, .canvas-grid-type-prefix')) return;
                     const d = cell.getData();
                     if (!d || !d.rawItem) return;
                     e._canvasHandled = true;
@@ -26511,13 +26676,15 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
                     }
                     return;
                 }
-                if (e.target.closest('.search-loc-chip, .canvas-table-loc-more-btn, .canvas-grid-location-more-btn, a, button')) return;
+                if (!e.target.closest('.canvas-table-title-text')) return;
                 const d = cell.getData();
                 if (!d) return;
                 e._canvasHandled = true;
                 try { e.preventDefault(); e.stopPropagation(); } catch (_) { }
                 if (typeof hideSearchTitleTooltip === 'function') hideSearchTitleTooltip();
-                await navigateToCanvasTableBookmarkTarget(d);
+                const url = getSearchBookmarkTitleUrl(d);
+                if (url && getSearchBookmarkTitleAction() === 'open') openSearchResultExternalUrl(url);
+                else await navigateToCanvasTableBookmarkTarget(d);
             },
             formatter: (cell) => {
                 const d = cell.getData();
@@ -26527,7 +26694,7 @@ function getCanvasTabulatorColumns(isZh, mode = 'bookmark', tableData = []) {
                 const titleHtml = (typeof highlightSearchKeywords === 'function' && query)
                     ? highlightSearchKeywords(d.title, query)
                     : (d.titleHtml || escapeHtml(d.title));
-                return `<div class="canvas-table-cell-title" data-raw-title="${escapeHtml(d.title)}" data-full-title="${escapeHtml(d.title)}" style="display:flex; align-items:center; width:100%; min-width:0; overflow:hidden; cursor:pointer;">${iconHtml}<span class="canvas-table-title-text${noteHighlight.className}" data-raw-title="${escapeHtml(d.title)}" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; cursor:pointer; ${noteHighlight.inlineStyle}">${titleHtml}</span></div>`;
+                return `<div class="canvas-table-cell-title" data-raw-title="${escapeHtml(d.title)}" data-full-title="${escapeHtml(d.title)}" style="display:flex; align-items:center; width:100%; min-width:0; overflow:hidden;">${iconHtml}<button type="button" class="canvas-table-title-text canvas-search-title-action${noteHighlight.className}" data-raw-title="${escapeHtml(d.title)}" style="${noteHighlight.inlineStyle}">${titleHtml}</button></div>`;
             }
         },
         {
@@ -27331,20 +27498,17 @@ async function handleCanvasTabulatorRowClick(e, row) {
         return;
     }
 
-    // 3. 点击表格行：跳转到对应目标
-    recordCurrentSearchJumpHistory();
-    e._canvasHandled = true;
-    const rowData = row ? row.getData() : null;
-    if (!rowData) return;
-    const rawItem = rowData.rawItem;
-    if (!rawItem) return;
-
-    const isBookmarkType = rawItem.type === 'bookmark-item' || rawItem.type === 'bookmark-group' || rawItem.type === 'domain-group' || (rowData && rowData.locations && rowData.locations.length > 0);
-    if (isBookmarkType) {
-        await navigateToCanvasTableBookmarkTarget(rowData);
-    } else {
-        await navigateToCanvasStructureOrDescriptionTarget(rawItem);
+    // 域名汇总没有单个网址，保留点击域名标题定位的行为。
+    if (target.closest('.tabulator-cell[tabulator-field="domain"] .canvas-table-title-text')) {
+        const data = row ? row.getData() : null;
+        if (data && data.rawItem && data.rawItem.type === 'domain-group') {
+            e._canvasHandled = true;
+            await navigateToCanvasTableBookmarkTarget(data);
+        }
+        return;
     }
+
+    // 普通单元格及行内空白不触发定位。
 }
 
 /**
@@ -27470,6 +27634,7 @@ function initCanvasSearchTabulator(containerEl, tableData, isZh, columnData = ta
         if (!containerEl._hasHeaderSortCaptureBound) {
             containerEl._hasHeaderSortCaptureBound = true;
             containerEl.addEventListener('click', (e) => {
+                if (e.target.closest('.canvas-search-title-settings-btn')) return;
                 const headerCol = e.target.closest('.tabulator-col');
                 if (!headerCol) return;
                 const isSortable = headerCol.getAttribute('aria-sort') !== null || headerCol.classList.contains('tabulator-sortable');
@@ -27493,6 +27658,7 @@ function initCanvasSearchTabulator(containerEl, tableData, isZh, columnData = ta
             const inst = this || canvasSearchTabulatorInstance;
             setupCanvasTabulatorIndexHeaderProtection(inst);
             bindCanvasTabulatorHeaderContextMenu(containerEl, activeMode, isZh);
+            if (activeMode === 'bookmark') bindSearchBookmarkTitleSettings(containerEl, isZh);
             bindCanvasTabulatorTopScrollbarEvents();
             syncCanvasTabulatorTopScrollbar();
             bindCanvasTabulatorRightScrollbarEvents();
@@ -29808,7 +29974,7 @@ function renderCanvasSearchResults(results, options = {}) {
                 const groupActionsHtml = countHtml || toggleHtml
                     ? `<div class="canvas-bookmark-group-actions">${countHtml}${toggleHtml}</div>`
                     : '';
-                title = `<div class="search-result-bookmark-title-text${groupHighlight.className}" data-raw-title="${escapeHtml(formatted.fullTitle)}"${groupHighlight.styleAttr}>${titleText}</div>${noteMarkerHtml}${groupActionsHtml}`;
+                title = `<${isGridView ? 'button type="button"' : 'div'} class="search-result-bookmark-title-text${isGridView ? ' canvas-search-title-action' : ''}${groupHighlight.className}" data-raw-title="${escapeHtml(formatted.fullTitle)}"${groupHighlight.styleAttr}>${titleText}</${isGridView ? 'button' : 'div'}>${noteMarkerHtml}${groupActionsHtml}`;
                 const rootLabel = isZh ? '根目录' : 'Root';
                 const parentPathListRaw = Array.isArray(item.parentPaths) ? item.parentPaths : [];
                 const parentPathList = parentPathListRaw.length
@@ -29963,7 +30129,7 @@ function renderCanvasSearchResults(results, options = {}) {
                 if (formattedItemTitle.isTruncated) {
                     extraItemAttrs += ` data-has-ellipsis="true" data-full-title="${escapeHtml(formattedItemTitle.fullTitle)}"`;
                 }
-                title = `<span class="search-result-bookmark-title-text${itemHighlight.className}" data-raw-title="${escapeHtml(formattedItemTitle.fullTitle)}"${itemHighlight.styleAttr}>${formattedItemTitle.html}</span>${itemNoteMarkerHtml}`;
+                title = `<${isGridView ? 'button type="button"' : 'span'} class="search-result-bookmark-title-text${isGridView ? ' canvas-search-title-action' : ''}${itemHighlight.className}" data-raw-title="${escapeHtml(formattedItemTitle.fullTitle)}"${itemHighlight.styleAttr}>${formattedItemTitle.html}</${isGridView ? 'button' : 'span'}>${itemNoteMarkerHtml}`;
                 if (item.domainChild) {
                     const hostText = String(item.domainHost || '').trim().toLowerCase();
                     const showHost = hostText && (String(item.groupLevel || '') === 'root' || hostText !== String(item.domain || '').trim().toLowerCase());
