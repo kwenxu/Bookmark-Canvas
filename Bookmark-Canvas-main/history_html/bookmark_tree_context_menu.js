@@ -4190,7 +4190,6 @@ async function openHyperlinkInSpecificTabGroup(url, options = {}) {
                 await attachSingleCreatedTabSourceIfMarked(url, tab, context, true);
                 return;
             } catch (error) {
-                console.warn('[超链接] 分组已失效或窗口不匹配，创建新分组');
                 await resetHyperlinkSpecificGroupInfo(currentWindowId);
             }
         }
@@ -4261,7 +4260,6 @@ async function openHyperlinkInSpecificWindow(url, options = {}) {
                         return;
                     }
                 } catch (error) {
-                    console.warn('[超链接] 窗口已失效，创建新窗口');
                     await resetHyperlinkSpecificWindowId();
                 }
             }
