@@ -5330,6 +5330,8 @@ html.side-panel-mode .perf-tri-state button {
 
 .canvas-info-lightbox-overlay .canvas-info-lightbox-card {
     position: relative !important;
+    /* content-visibility:auto applies paint containment and clips exterior resize handles. */
+    content-visibility: visible !important;
     inset: auto !important;
     box-sizing: border-box !important;
     width: 100% !important;

@@ -3,6 +3,7 @@
     'use strict';
     let settingsSequence = 0;
     let scrollSequence = 0;
+    let controlSequence = 0;
 
     function attach(card) {
         if (!card || !card.querySelector('.bookmark-tree')) return () => {};
@@ -21,7 +22,7 @@
         const scrollControllers = new Map();
         let generation = 0;
         let savedTreeIndex = null;
-        const timeSettings = { created: { preset: 'all' }, visited: { preset: 'all' }, counted: { preset: 'all' }, wakes: { preset: 'all' }, activeTime: { preset: 'all' } };
+        const timeSettings = { created: { preset: 'all' }, visited: { preset: '7' }, counted: { preset: 'all' }, wakes: { preset: 'all' }, activeTime: { preset: 'all' } };
         const colorSettingsKey = 'canvasInfoOverviewVisitColors';
         const defaultTiers = [
             { threshold: 10, color: null, defaultKey: 'warm' },
@@ -157,25 +158,29 @@
             return !!bounds && Number(value) >= bounds.start && Number(value) < bounds.end;
         }
 
-        async function updateVisitWindow() {
+        async function updateVisitWindow({ silent = false } = {}) {
             const revision = ++windowRevision;
             const dayLabel = value => { const d = new Date(value); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
             const options = {};
             const metricKeys = ['counted', 'wakes', 'activeTime'];
             for (const key of metricKeys) { const bounds = timeRange(timeSettings[key]); options[key] = bounds ? { start: dayLabel(bounds.start), end: dayLabel(bounds.end) } : null; }
-            windowStatus = 'pending';
-            windowIndex = null;
-            for (const key of metricKeys) metricUnavailable[key] = false;
-            schedule();
+            if (!silent) {
+                windowStatus = 'pending';
+                windowIndex = null;
+                for (const key of metricKeys) metricUnavailable[key] = false;
+                schedule();
+            }
             try {
                 if (!service || typeof service.ensureMetrics !== 'function') throw new Error('unavailable');
                 const result = await service.ensureMetrics(options);
                 if (closed || revision !== windowRevision) return;
+                for (const key of metricKeys) metricUnavailable[key] = false;
                 windowIndex = result;
                 windowStatus = 'ready';
                 status = 'ready';
             } catch (_) {
                 if (closed || revision !== windowRevision) return;
+                for (const key of metricKeys) metricUnavailable[key] = false;
                 const activeKeys = metricKeys.filter(key => options[key]);
                 const validOptions = { counted: null, wakes: null, activeTime: null };
                 if (activeKeys.length <= 1) {
@@ -388,10 +393,10 @@
                 choices.forEach(([preset, name]) => {
                     const btn = document.createElement('button');
                     btn.type = 'button';
-                    btn.className = `canvas-temp-bubble-chip${preset === 'all' ? ' active' : ''}`;
+                    btn.className = `canvas-temp-bubble-chip${preset === timeSettings[key].preset ? ' active' : ''}`;
                     btn.dataset.preset = preset;
                     btn.textContent = ['counted', 'wakes', 'activeTime'].includes(key) && preset === 'all' ? (isEn ? 'Lifetime' : '累计') : name;
-                    btn.setAttribute('aria-pressed', String(preset === 'all'));
+                    btn.setAttribute('aria-pressed', String(preset === timeSettings[key].preset));
                     btn.addEventListener('click', () => {
                         dates.hidden = preset !== 'custom';
                         if (preset !== 'custom') commit({ preset });
@@ -983,7 +988,23 @@
                 panel.appendChild(label);
             });
             fields.appendChild(panel);
-            header.append(columns, createSettings(), fields, createExportControl());
+            const controls = [createSettings(), fields, createExportControl()];
+            const groupName = `canvas-info-controls-${++controlSequence}`;
+            controls.forEach(control => control.setAttribute('name', groupName));
+            if (!Object.hasOwn(root.HTMLDetailsElement.prototype, 'name')) {
+                const closeOthers = current => controls.forEach(control => {
+                    if (control !== current) control.open = false;
+                });
+                controls.forEach(control => {
+                    control.querySelector('summary').addEventListener('click', () => {
+                        if (!control.open) closeOthers(control);
+                    });
+                    control.addEventListener('toggle', () => {
+                        if (control.open) closeOthers(control);
+                    });
+                });
+            }
+            header.append(columns, ...controls);
             tree.prepend(header);
             trees.add(tree);
             setupTopScroll(tree, header);
@@ -1138,7 +1159,8 @@
                 status = 'ready';
                 // The service may replace its map after a background reconciliation.
                 visitIndex = null;
-                updateVisitWindow();
+                updateVisitWindow({ silent: windowIndex !== null });
+                return;
             }
             schedule();
         };

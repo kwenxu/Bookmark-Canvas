@@ -1,7 +1,7 @@
 (function (root) {
     'use strict';
-    let records = null, revision = -1, pending = {}, settings = { metricMode: 'composite' }, now = 0, loadedAt = 0;
-    let generation = 0, pendingSignature = '';
+    let records = null, revision = -1, ledgerGeneration = -1, pending = {}, settings = { metricMode: 'composite' }, now = 0, loadedAt = 0;
+    let releaseGeneration = 0, pendingSignature = '';
     let loading = null, corePromise = null, view = new Map(), cache = new Map();
     const core = () => corePromise ||= import('./time_tracking_core.js');
     async function command(payload) {
@@ -9,11 +9,24 @@
         if (!result?.success) throw new Error(result?.error || 'time-tracking-unavailable');
         return result;
     }
-    function release() { generation++; loadedAt = 0; pendingSignature = ''; records = null; revision = -1; pending = {}; view = new Map(); cache.clear(); }
+    function release() {
+        releaseGeneration++; loadedAt = 0; pendingSignature = '';
+        records = null; revision = -1; ledgerGeneration = -1;
+        pending = {}; view = new Map(); cache.clear();
+    }
+    function markStale(nextRevision, nextGeneration) {
+        if (Number.isInteger(nextGeneration) && ledgerGeneration >= 0 && nextGeneration !== ledgerGeneration) {
+            release();
+            return;
+        }
+        loadedAt = 0;
+    }
     async function load(urls) {
-        const requestGeneration = generation;
-        const [result, accounting] = await Promise.all([command({ command: 'read', revision, urls }), core()]);
-        if (requestGeneration !== generation) return load(urls);
+        const requestGeneration = releaseGeneration;
+        const payload = { command: 'read', revision, urls };
+        if (ledgerGeneration >= 0) payload.generation = ledgerGeneration;
+        const [result, accounting] = await Promise.all([command(payload), core()]);
+        if (requestGeneration !== releaseGeneration) return load(urls);
         const dateChanged = now && accounting.localDay(now) !== accounting.localDay(result.now);
         const modeChanged = settings.metricMode !== result.settings.metricMode;
         if (dateChanged || modeChanged) cache.clear();
@@ -24,10 +37,31 @@
             for (const url of urls) if (result.pending[url]) map.set(url, accounting.mergeRecord(map.get(url), url, result.pending[url], now));
             return project(map, {}, accounting);
         }
+        const resGen = Number.isInteger(result.generation) ? result.generation : ledgerGeneration;
+        const resRev = Number.isFinite(result.revision) ? result.revision : revision;
+        if (records !== null && ledgerGeneration >= 0 && resGen >= 0 && (resGen < ledgerGeneration || (resGen === ledgerGeneration && resRev < revision))) {
+            return;
+        }
+        const isDelta = result.mode === 'delta' && Array.isArray(result.deltaRecords) && Array.isArray(result.deltaUrls);
+        if (isDelta && records === null) {
+            revision = -1; ledgerGeneration = -1;
+            return load(urls);
+        }
         const signature = JSON.stringify(result.pending);
-        const changed = !!result.records || signature !== pendingSignature || dateChanged || modeChanged;
-        if (result.records) records = new Map(result.records.map(row => [row.canonicalUrl, row]));
-        revision = result.revision;
+        const changed = !!result.records || isDelta || signature !== pendingSignature || dateChanged || modeChanged;
+        if (result.records) {
+            records = new Map(result.records.map(row => [row.canonicalUrl, row]));
+        } else if (isDelta) {
+            const nextRecords = new Map(records);
+            for (let i = 0; i < result.deltaUrls.length; i++) nextRecords.delete(result.deltaUrls[i]);
+            for (let i = 0; i < result.deltaRecords.length; i++) {
+                const row = result.deltaRecords[i];
+                if (row && row.canonicalUrl) nextRecords.set(row.canonicalUrl, row);
+            }
+            records = nextRecords;
+        }
+        revision = resRev;
+        if (resGen >= 0) ledgerGeneration = resGen;
         pending = result.pending;
         pendingSignature = signature;
         loadedAt = Date.now();
@@ -77,9 +111,10 @@
         return `${h ? `${h}h ` : ''}${m ? `${m}m ` : ''}${s}s`;
     }
     root.TimeTrackingClient = {
-        ensure, get, loadSingle: url => load([url]), command, release, format,
+        ensure, get, loadSingle: url => load([url]), command, release, markStale, format,
         isFresh: (ttlMs = 5000) => records !== null && Date.now() - loadedAt < ttlMs,
         get revision() { return revision; },
-        get signature() { return `${revision}:${settings.metricMode}:${pendingSignature}`; }
+        get generation() { return ledgerGeneration; },
+        get signature() { return `${ledgerGeneration}:${revision}:${settings.metricMode}:${pendingSignature}`; }
     };
 })(globalThis);

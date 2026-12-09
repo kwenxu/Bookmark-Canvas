@@ -33,7 +33,7 @@ test('browser favicon bytes without a MIME type remain a usable image', async ()
   assert.match(result.dataUrl, /^data:image\/png;base64,/);
 });
 
-test('tab icon updates ignore stale responses and reload the same icon URL after navigation', async () => {
+test('tab icon updates ignore stale responses and recheck the same icon URL after navigation', async () => {
   let release;
   const requests = [];
   const slow = new Promise(resolve => { release = resolve; });
@@ -47,7 +47,9 @@ test('tab icon updates ignore stale responses and reload the same icon URL after
   await h.onUpdated(7, { status: 'loading' }, updated);
   await h.onUpdated(7, { status: 'complete' }, updated);
   assert.equal(h.messages.length, 2, 'a page refresh rechecks the unchanged favicon URL');
-  assert.equal(requests.at(-1).cache, 'reload', 'page refresh bypasses a stale HTTP image cache');
+  assert.equal(requests.at(-1).cache, 'no-cache', 'page refresh revalidates even a fresh HTTP cache entry');
+  assert.equal(requests[0].cache, 'default');
+  assert.equal(requests[1].cache, 'default', 'changed icon URLs use normal HTTP caching');
 });
 
 test('redirected icon messages preserve the originating bookmark and stop on later navigation', async () => {
@@ -59,4 +61,17 @@ test('redirected icon messages preserve the originating bookmark and stop on lat
   const next = { ...tab, url: 'https://new.example/other' };
   await h.onUpdated(9, { url: next.url, favIconUrl: next.favIconUrl }, next);
   assert.equal(h.messages[1].sourceUrl, '', 'later navigation cannot update the original bookmark icon');
+});
+
+test('completion revalidates an unchanged URL once even after an earlier favicon event', async () => {
+  const requests = [];
+  const h = harness(async (url, options) => { requests.push(options.cache); return response('image/png'); });
+  const tab = { id: 11, url: 'https://site.example/', favIconUrl: 'https://site.example/icon.png' };
+  await h.onUpdated(11, { favIconUrl: tab.favIconUrl }, tab);
+  await h.onUpdated(11, { status: 'complete', favIconUrl: tab.favIconUrl }, tab);
+  await h.onUpdated(11, { status: 'complete' }, tab);
+  assert.deepEqual(requests, ['default', 'no-cache'], 'cooldown must not swallow revalidation or repeat it');
+  const changed = { ...tab, favIconUrl: 'https://site.example/changed.png' };
+  await h.onUpdated(11, { status: 'complete', favIconUrl: changed.favIconUrl }, changed);
+  assert.equal(requests.at(-1), 'default', 'new URL on completion uses normal caching');
 });

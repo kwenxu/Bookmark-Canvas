@@ -1,8 +1,28 @@
 import { openSearchDb } from '../search/open_search_db.js';
 import { mergeRecord, clearRecord } from './time_tracking_core.js';
 const META = 'time_tracking_state';
+const REF_CACHE = 'time_tracking_ref_cache';
+export const REF_CACHE_VERSION = 1;
 export const RECEIPT_LIMIT = 64;
 export async function readState() { return (await openSearchDb()).get('meta', META); }
+export async function readInitState() {
+    const db = await openSearchDb();
+    const tx = db.transaction('meta', 'readonly');
+    const [state, refCache] = await Promise.all([tx.store.get(META), tx.store.get(REF_CACHE)]);
+    await tx.done;
+    return { state, refCache };
+}
+export async function writeRefCache(value) {
+    const db = await openSearchDb();
+    await db.put('meta', value, REF_CACHE);
+}
+export async function markRefCacheDirty() {
+    const db = await openSearchDb();
+    const tx = db.transaction('meta', 'readwrite');
+    const existing = await tx.store.get(REF_CACHE);
+    if (existing && !existing.dirty) await tx.store.put({ ...existing, dirty: true }, REF_CACHE);
+    await tx.done;
+}
 export async function readRecords(urls) {
     const db = await openSearchDb();
     if (!urls) return db.getAll('time_tracking');

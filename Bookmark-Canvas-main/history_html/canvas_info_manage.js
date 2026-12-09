@@ -14,6 +14,9 @@
     let overviewLoading = null;
     let liveRefreshing = false;
     let recordSource = null, savedRecords = new Map(), savedSummaries = new Map(), summaryKey = '';
+    let baseRankingCache = null;
+    let rankingRenderSeq = 0;
+    let closeReleaseTimer = null;
 
     async function legacyLiveSessions(next) {
         if (next.settings?.enabled === false || !next.activeTabs) return [];
@@ -142,7 +145,7 @@
         return bytes;
     }
     async function summarizeRows(rows, visit = false, isCurrent = () => true) {
-        let bytes = 0, auxiliaryBytes = 0, deadline = root.performance.now() + 40;
+        let bytes = 0, auxiliaryBytes = 0, deadline = root.performance.now() + 14;
         const urls = new Set();
         for (const [kind, row] of rows) {
             const size = utf8Bytes(row);
@@ -153,7 +156,7 @@
                 if (typeof root.scheduler?.yield === 'function') await root.scheduler.yield();
                 else await new Promise(resolve => root.setTimeout(resolve, 0));
                 if (!isCurrent()) return null;
-                deadline = root.performance.now() + 40;
+                deadline = root.performance.now() + 14;
             }
         }
         return { bytes, ...(visit ? { auxiliaryBytes, count: urls.size } : {}), computedAt: Date.now() };
@@ -442,15 +445,31 @@
         const tree = browser?.bookmarks?.getTree ? await browser.bookmarks.getTree().catch(() => []) : [];
         const byCanonical = new Map();
         const folders = [];
+        const canonicalToFolders = new Map();
+
+        function indexFolderCanonicals(folderIndex, canonicalUrls) {
+            for (const cUrl of canonicalUrls) {
+                let list = canonicalToFolders.get(cUrl);
+                if (!list) {
+                    list = [];
+                    canonicalToFolders.set(cUrl, list);
+                }
+                list.push(folderIndex);
+            }
+        }
 
         function walkPerm(nodes, pathParts = []) {
+            const collectedLeaves = [];
+            const collectedCanonicals = new Set();
             for (const item of nodes || []) {
                 if (!item) continue;
                 if (item.url) {
                     const parsed = parseCanonical(item.url);
                     const canonicalUrl = parsed?.canonicalUrl || '';
                     const pathText = pathParts.join(' / ');
+                    collectedLeaves.push(item);
                     if (canonicalUrl) {
+                        collectedCanonicals.add(canonicalUrl);
                         const existing = byCanonical.get(canonicalUrl);
                         if (!existing) {
                             byCanonical.set(canonicalUrl, {
@@ -473,36 +492,32 @@
                 const id = String(item.id || '');
                 const title = item.title || (id === '0' ? '' : t('未命名文件夹', 'Untitled folder'));
                 const nextPath = title ? [...pathParts, title] : pathParts;
-                const leaves = [];
-                function collectLeaves(children) {
-                    for (const child of children || []) {
-                        if (!child) continue;
-                        if (child.url) leaves.push(child);
-                        else if (child.children) collectLeaves(child.children);
-                    }
+                const sub = walkPerm(item.children || [], nextPath);
+                if (id && id !== '0' && sub.leaves.length > 0) {
+                    const folderIndex = folders.length;
+                    const canonicalUrls = Array.from(sub.canonicals);
+                    folders.push({
+                        id: `perm:${id}`,
+                        rawId: id,
+                        title: title || id,
+                        path: nextPath.join(' / '),
+                        source: 'permanent',
+                        leaves: sub.leaves,
+                        canonicalUrls
+                    });
+                    indexFolderCanonicals(folderIndex, canonicalUrls);
                 }
-                if (id && id !== '0') {
-                    collectLeaves(item.children || []);
-                    if (leaves.length > 0) {
-                        folders.push({
-                            id: `perm:${id}`,
-                            rawId: id,
-                            title: title || id,
-                            path: nextPath.join(' / '),
-                            source: 'permanent',
-                            leaves
-                        });
-                    }
-                }
-                walkPerm(item.children || [], nextPath);
+                for (let i = 0; i < sub.leaves.length; i++) collectedLeaves.push(sub.leaves[i]);
+                for (const cUrl of sub.canonicals) collectedCanonicals.add(cUrl);
             }
+            return { leaves: collectedLeaves, canonicals: collectedCanonicals };
         }
         walkPerm(tree, []);
 
         // Include temporary sections so canvas-only bookmarks also resolve titles and folder rankings
         try {
             const tempSections = root.CanvasModule?.CanvasState?.tempSections;
-            const walkTempItems = (items, sectionTitle, sectionId, leavesOut) => {
+            const walkTempItems = (items, sectionTitle, sectionId, leavesOut, canonicalsOut) => {
                 for (const it of items || []) {
                     if (!it || typeof it !== 'object') continue;
                     if (it.type === 'bookmark' && it.url) {
@@ -510,6 +525,7 @@
                         const parsed = parseCanonical(it.url);
                         const canonicalUrl = parsed?.canonicalUrl || '';
                         if (canonicalUrl) {
+                            canonicalsOut.add(canonicalUrl);
                             const existing = byCanonical.get(canonicalUrl);
                             if (!existing) {
                                 byCanonical.set(canonicalUrl, {
@@ -529,7 +545,7 @@
                         }
                     }
                     if (Array.isArray(it.children) || Array.isArray(it.items)) {
-                        walkTempItems(it.children || it.items, sectionTitle, sectionId, leavesOut);
+                        walkTempItems(it.children || it.items, sectionTitle, sectionId, leavesOut, canonicalsOut);
                     }
                 }
             };
@@ -538,8 +554,11 @@
                     if (!sec) continue;
                     const secTitle = sec.title || sec.label || t('临时栏目', 'Temp section');
                     const leaves = [];
-                    walkTempItems(sec.items || [], secTitle, sec.id, leaves);
+                    const canonicals = new Set();
+                    walkTempItems(sec.items || [], secTitle, sec.id, leaves, canonicals);
                     if (leaves.length > 0) {
+                        const folderIndex = folders.length;
+                        const canonicalUrls = Array.from(canonicals);
                         folders.push({
                             id: `temp:${sec.id}`,
                             rawId: String(sec.id || ''),
@@ -547,8 +566,10 @@
                             path: `${t('临时栏目', 'Temp')} / ${secTitle}`,
                             source: 'temporary',
                             sectionId: String(sec.id || ''),
-                            leaves
+                            leaves,
+                            canonicalUrls
                         });
+                        indexFolderCanonicals(folderIndex, canonicalUrls);
                     }
                 }
             } else if (browser?.storage?.local?.get) {
@@ -564,8 +585,11 @@
                         const shard = typeof rawShard === 'string' ? JSON.parse(rawShard) : rawShard;
                         const secTitle = shard?.title || shard?.label || t('临时栏目', 'Temp section');
                         const leaves = [];
-                        walkTempItems(shard?.items || [], secTitle, n.id, leaves);
+                        const canonicals = new Set();
+                        walkTempItems(shard?.items || [], secTitle, n.id, leaves, canonicals);
                         if (leaves.length > 0) {
+                            const folderIndex = folders.length;
+                            const canonicalUrls = Array.from(canonicals);
                             folders.push({
                                 id: `temp:${n.id}`,
                                 rawId: String(n.id),
@@ -573,15 +597,18 @@
                                 path: `${t('临时栏目', 'Temp')} / ${secTitle}`,
                                 source: 'temporary',
                                 sectionId: String(n.id),
-                                leaves
+                                leaves,
+                                canonicalUrls
                             });
+                            indexFolderCanonicals(folderIndex, canonicalUrls);
                         }
                     }
                 }
             }
         } catch (_) { }
 
-        cachedCatalog = { byCanonical, folders };
+        cachedCatalog = { byCanonical, folders, canonicalToFolders };
+        baseRankingCache = null;
         return cachedCatalog;
     }
 
@@ -606,6 +633,7 @@
             recordSource = overview.records;
             savedRecords = new Map(recordSource.map(row => [row.canonicalUrl, row]));
             summaryKey = '';
+            baseRankingCache = null;
         }
         const mergedRecord = url => overview.pending?.[url]
             ? core.mergeRecord(structuredClone(savedRecords.get(url)), url, overview.pending[url], nowTs)
@@ -657,10 +685,14 @@
         // Visit map (optional if HistoryStatsService is available)
         let visitMap = null;
         let rangeOutOfBoundsNote = '';
+        const visitRevision = root.HistoryStatsService?.getVisitRevision?.() || 0;
         if (root.HistoryStatsService) {
             try {
-                if (bounds && rankingState.metric === 'visits') {
-                    const win = await root.HistoryStatsService.ensureVisitWindow(bounds);
+                // Secondary visit counts must use the same selected date range as
+                // the primary time/wake metric, across all entity groupings.
+                if (bounds && (rankingState.metric === 'visits' || root.HistoryStatsService.isCacheReady?.())) {
+                    const cachedWin = root.HistoryStatsService.getCachedVisitWindow?.(bounds);
+                    const win = cachedWin?.urlMap instanceof Map ? cachedWin : await root.HistoryStatsService.ensureVisitWindow(bounds);
                     visitMap = win?.urlMap || null;
                 } else if (rankingState.metric === 'visits' || root.HistoryStatsService.isCacheReady?.()) {
                     await root.HistoryStatsService.ensureMemoryLoaded?.({ awaitSync: false });
@@ -674,7 +706,8 @@
         }
 
         // Daily buckets are summarized only when the snapshot/range/local day changes.
-        let timeByUrl = new Map();
+        const pendingKeys = Object.keys(overview.pending || {});
+        const pendingSummaries = new Map();
         const putSummary = (map, url, record) => {
             const value = core.summarize(record, bounds, nowTs);
             if (value.compositeMs > 0 || value.pureActiveMs > 0 || value.wakeCount > 0) map.set(url, value);
@@ -687,9 +720,12 @@
                 savedSummaries = new Map();
                 for (const [url, record] of savedRecords) putSummary(savedSummaries, url, record);
                 summaryKey = nextKey;
+                baseRankingCache = null;
             }
-            timeByUrl = new Map(savedSummaries);
-            for (const url of Object.keys(overview.pending || {})) putSummary(timeByUrl, url, mergedRecord(url));
+            for (const url of pendingKeys) {
+                const value = core.summarize(mergedRecord(url), bounds, nowTs);
+                if (value.compositeMs > 0 || value.pureActiveMs > 0 || value.wakeCount > 0) pendingSummaries.set(url, value);
+            }
         } catch (err) {
             if (err?.message === 'time-window-out-of-range') {
                 rangeOutOfBoundsNote = t('所选追踪区间超出95天逐日明细范围，请改选较近范围或全部累计。', 'Selected range exceeds 95-day daily detail. Choose a recent range or Lifetime.');
@@ -702,18 +738,80 @@
             return row.compositeMs;
         };
 
+        const resolveDomain = (url, meta, vm) => meta?.domain || vm?.domain || parseCanonical(url)?.domain || url.split('/')[0] || '';
+        const folderCanonicalUrlsOf = (folder) => {
+            if (Array.isArray(folder.canonicalUrls)) return folder.canonicalUrls;
+            const seen = new Set();
+            for (const leaf of folder.leaves || []) {
+                const cUrl = parseCanonical(leaf.url)?.canonicalUrl || '';
+                if (cUrl) seen.add(cUrl);
+            }
+            folder.canonicalUrls = Array.from(seen);
+            return folder.canonicalUrls;
+        };
+
+        const cacheKey = `${summaryKey}|${visitRevision}|${rankingState.metric === 'visits' && bounds ? 'win' : 'all'}`;
+        if (!baseRankingCache || baseRankingCache.key !== cacheKey || baseRankingCache.catalog !== catalog || baseRankingCache.visitMap !== visitMap) {
+            baseRankingCache = {
+                key: cacheKey,
+                catalog,
+                visitMap,
+                bookmarkMap: null,
+                folderList: null,
+                domainMap: null
+            };
+        }
+
         let rows = [];
         if (!rangeOutOfBoundsNote) {
             if (rankingState.entity === 'bookmark') {
-                const candidateUrls = new Set([...timeByUrl.keys()]);
-                if (visitMap instanceof Map) {
-                    for (const url of visitMap.keys()) candidateUrls.add(url);
+                if (!baseRankingCache.bookmarkMap) {
+                    const bookmarkMap = new Map();
+                    const candidateUrls = new Set([...savedSummaries.keys()]);
+                    if (visitMap instanceof Map) {
+                        for (const url of visitMap.keys()) candidateUrls.add(url);
+                    }
+                    for (const url of candidateUrls) {
+                        const tm = savedSummaries.get(url);
+                        const vm = visitMap?.get(url);
+                        const meta = catalog.byCanonical.get(url);
+                        bookmarkMap.set(url, {
+                            kind: 'bookmark',
+                            canonicalUrl: url,
+                            id: meta?.id || '',
+                            source: meta?.source || (meta ? 'permanent' : 'unbookmarked'),
+                            title: meta?.title || vm?.title || url,
+                            url: meta?.url || (url.includes('://') ? url : `https://${url}`),
+                            path: meta?.path || '',
+                            domain: resolveDomain(url, meta, vm),
+                            copyCount: meta?.count || 0,
+                            unbookmarked: !meta,
+                            compositeMs: tm?.compositeMs || 0,
+                            pureActiveMs: tm?.pureActiveMs || 0,
+                            wakeCount: tm?.wakeCount || 0,
+                            lastActiveTime: tm?.lastActiveTime || 0,
+                            visitCount: Number(vm?.visitCount) || 0,
+                            lastVisitTime: Number(vm?.lastVisitTime) || 0
+                        });
+                    }
+                    baseRankingCache.bookmarkMap = bookmarkMap;
                 }
-                for (const url of candidateUrls) {
-                    const tm = timeByUrl.get(url);
+                const baseMap = baseRankingCache.bookmarkMap;
+                for (const [url, baseRow] of baseMap) {
+                    const pm = pendingSummaries.get(url);
+                    const row = pm ? {
+                        ...baseRow,
+                        compositeMs: pm.compositeMs,
+                        pureActiveMs: pm.pureActiveMs,
+                        wakeCount: pm.wakeCount,
+                        lastActiveTime: pm.lastActiveTime
+                    } : baseRow;
+                    if (getPrimaryValue(row) > 0) rows.push(row);
+                }
+                for (const [url, pm] of pendingSummaries) {
+                    if (baseMap.has(url)) continue;
                     const vm = visitMap?.get(url);
                     const meta = catalog.byCanonical.get(url);
-                    const domain = meta?.domain || vm?.domain || parseCanonical(url)?.domain || '';
                     const row = {
                         kind: 'bookmark',
                         canonicalUrl: url,
@@ -722,95 +820,192 @@
                         title: meta?.title || vm?.title || url,
                         url: meta?.url || (url.includes('://') ? url : `https://${url}`),
                         path: meta?.path || '',
-                        domain,
+                        domain: resolveDomain(url, meta, vm),
                         copyCount: meta?.count || 0,
                         unbookmarked: !meta,
-                        compositeMs: tm?.compositeMs || 0,
-                        pureActiveMs: tm?.pureActiveMs || 0,
-                        wakeCount: tm?.wakeCount || 0,
-                        lastActiveTime: tm?.lastActiveTime || 0,
+                        compositeMs: pm.compositeMs || 0,
+                        pureActiveMs: pm.pureActiveMs || 0,
+                        wakeCount: pm.wakeCount || 0,
+                        lastActiveTime: pm.lastActiveTime || 0,
                         visitCount: Number(vm?.visitCount) || 0,
                         lastVisitTime: Number(vm?.lastVisitTime) || 0
                     };
                     if (getPrimaryValue(row) > 0) rows.push(row);
                 }
             } else if (rankingState.entity === 'folder') {
-                for (const folder of catalog.folders) {
-                    const seen = new Set();
-                    let compositeMs = 0, pureActiveMs = 0, wakeCount = 0, visitCount = 0, lastActiveTime = 0, lastVisitTime = 0;
-                    for (const leaf of folder.leaves) {
-                        const cUrl = parseCanonical(leaf.url)?.canonicalUrl || '';
-                        if (!cUrl || seen.has(cUrl)) continue;
-                        seen.add(cUrl);
-                        const tm = timeByUrl.get(cUrl);
-                        const vm = visitMap?.get(cUrl);
-                        compositeMs += tm?.compositeMs || 0;
-                        pureActiveMs += tm?.pureActiveMs || 0;
-                        wakeCount += tm?.wakeCount || 0;
-                        lastActiveTime = Math.max(lastActiveTime, tm?.lastActiveTime || 0);
-                        visitCount += Number(vm?.visitCount) || 0;
-                        lastVisitTime = Math.max(lastVisitTime, Number(vm?.lastVisitTime) || 0);
+                if (!baseRankingCache.folderList) {
+                    const folderList = [];
+                    for (const folder of catalog.folders) {
+                        const canonicalUrls = folderCanonicalUrlsOf(folder);
+                        let compositeMs = 0, pureActiveMs = 0, wakeCount = 0, visitCount = 0, lastActiveTime = 0, lastVisitTime = 0;
+                        for (let i = 0; i < canonicalUrls.length; i++) {
+                            const cUrl = canonicalUrls[i];
+                            const tm = savedSummaries.get(cUrl);
+                            const vm = visitMap?.get(cUrl);
+                            if (tm) {
+                                compositeMs += tm.compositeMs || 0;
+                                pureActiveMs += tm.pureActiveMs || 0;
+                                wakeCount += tm.wakeCount || 0;
+                                if (tm.lastActiveTime > lastActiveTime) lastActiveTime = tm.lastActiveTime;
+                            }
+                            if (vm) {
+                                visitCount += Number(vm.visitCount) || 0;
+                                const lvt = Number(vm.lastVisitTime) || 0;
+                                if (lvt > lastVisitTime) lastVisitTime = lvt;
+                            }
+                        }
+                        folderList.push({
+                            kind: 'folder',
+                            id: folder.rawId,
+                            sectionId: folder.sectionId || '',
+                            source: folder.source,
+                            title: folder.title,
+                            url: '',
+                            path: folder.path,
+                            bookmarkCount: canonicalUrls.length,
+                            leaves: folder.leaves,
+                            compositeMs,
+                            pureActiveMs,
+                            wakeCount,
+                            lastActiveTime,
+                            visitCount,
+                            lastVisitTime
+                        });
                     }
-                    const row = {
-                        kind: 'folder',
-                        id: folder.rawId,
-                        sectionId: folder.sectionId || '',
-                        source: folder.source,
-                        title: folder.title,
-                        url: '',
-                        path: folder.path,
-                        bookmarkCount: seen.size,
-                        leaves: folder.leaves,
-                        compositeMs,
-                        pureActiveMs,
-                        wakeCount,
-                        lastActiveTime,
-                        visitCount,
-                        lastVisitTime
-                    };
+                    baseRankingCache.folderList = folderList;
+                }
+                const folderDeltas = new Map();
+                const urlToFolders = catalog.canonicalToFolders;
+                for (const [cUrl, pm] of pendingSummaries) {
+                    const prev = savedSummaries.get(cUrl);
+                    const dComp = (pm.compositeMs || 0) - (prev?.compositeMs || 0);
+                    const dPure = (pm.pureActiveMs || 0) - (prev?.pureActiveMs || 0);
+                    const dWake = (pm.wakeCount || 0) - (prev?.wakeCount || 0);
+                    const nextActive = pm.lastActiveTime || 0;
+                    if (!dComp && !dPure && !dWake && !nextActive) continue;
+                    const affected = urlToFolders ? (urlToFolders.get(cUrl) || []) : catalog.folders.reduce((acc, f, idx) => {
+                        if (folderCanonicalUrlsOf(f).includes(cUrl)) acc.push(idx);
+                        return acc;
+                    }, []);
+                    for (let i = 0; i < affected.length; i++) {
+                        const idx = affected[i];
+                        let entry = folderDeltas.get(idx);
+                        if (!entry) { entry = { dComp: 0, dPure: 0, dWake: 0, lastActiveTime: 0 }; folderDeltas.set(idx, entry); }
+                        entry.dComp += dComp;
+                        entry.dPure += dPure;
+                        entry.dWake += dWake;
+                        if (nextActive > entry.lastActiveTime) entry.lastActiveTime = nextActive;
+                    }
+                }
+                const baseFolders = baseRankingCache.folderList;
+                for (let i = 0; i < baseFolders.length; i++) {
+                    const baseRow = baseFolders[i];
+                    const delta = folderDeltas.get(i);
+                    const row = delta ? {
+                        ...baseRow,
+                        compositeMs: baseRow.compositeMs + delta.dComp,
+                        pureActiveMs: baseRow.pureActiveMs + delta.dPure,
+                        wakeCount: baseRow.wakeCount + delta.dWake,
+                        lastActiveTime: Math.max(baseRow.lastActiveTime, delta.lastActiveTime)
+                    } : baseRow;
                     if (getPrimaryValue(row) > 0) rows.push(row);
                 }
             } else if (rankingState.entity === 'domain') {
-                const domainGroups = new Map();
-                const candidateUrls = new Set([...timeByUrl.keys()]);
-                if (visitMap instanceof Map) {
-                    for (const url of visitMap.keys()) candidateUrls.add(url);
+                if (!baseRankingCache.domainMap) {
+                    const domainGroups = new Map();
+                    const candidateUrls = new Set([...savedSummaries.keys()]);
+                    if (visitMap instanceof Map) {
+                        for (const url of visitMap.keys()) candidateUrls.add(url);
+                    }
+                    for (const url of candidateUrls) {
+                        const meta = catalog.byCanonical.get(url);
+                        const vm = visitMap?.get(url);
+                        const domain = resolveDomain(url, meta, vm);
+                        if (!domain) continue;
+                        let grp = domainGroups.get(domain);
+                        if (!grp) {
+                            grp = {
+                                kind: 'domain',
+                                domain,
+                                title: domain,
+                                url: `https://${domain}`,
+                                path: '',
+                                bookmarkCount: 0,
+                                sampleBookmarks: [],
+                                compositeMs: 0,
+                                pureActiveMs: 0,
+                                wakeCount: 0,
+                                lastActiveTime: 0,
+                                visitCount: 0,
+                                lastVisitTime: 0
+                            };
+                            domainGroups.set(domain, grp);
+                        }
+                        const tm = savedSummaries.get(url);
+                        grp.bookmarkCount += 1;
+                        if (meta) grp.sampleBookmarks.push(meta);
+                        grp.compositeMs += tm?.compositeMs || 0;
+                        grp.pureActiveMs += tm?.pureActiveMs || 0;
+                        grp.wakeCount += tm?.wakeCount || 0;
+                        grp.lastActiveTime = Math.max(grp.lastActiveTime, tm?.lastActiveTime || 0);
+                        grp.visitCount += Number(vm?.visitCount) || 0;
+                        grp.lastVisitTime = Math.max(grp.lastVisitTime, Number(vm?.lastVisitTime) || 0);
+                    }
+                    baseRankingCache.domainMap = domainGroups;
                 }
-                for (const url of candidateUrls) {
+                const domainDeltas = new Map();
+                const baseDomains = baseRankingCache.domainMap;
+                for (const [url, pm] of pendingSummaries) {
                     const meta = catalog.byCanonical.get(url);
                     const vm = visitMap?.get(url);
-                    const domain = meta?.domain || vm?.domain || parseCanonical(url)?.domain || url.split('/')[0];
+                    const domain = resolveDomain(url, meta, vm);
                     if (!domain) continue;
-                    let grp = domainGroups.get(domain);
-                    if (!grp) {
-                        grp = {
-                            kind: 'domain',
-                            domain,
-                            title: domain,
-                            url: `https://${domain}`,
-                            path: '',
-                            bookmarkCount: 0,
-                            sampleBookmarks: [],
-                            compositeMs: 0,
-                            pureActiveMs: 0,
-                            wakeCount: 0,
-                            lastActiveTime: 0,
-                            visitCount: 0,
-                            lastVisitTime: 0
-                        };
-                        domainGroups.set(domain, grp);
+                    const prev = savedSummaries.get(url);
+                    const alreadyInBase = savedSummaries.has(url) || (visitMap instanceof Map && visitMap.has(url));
+                    let entry = domainDeltas.get(domain);
+                    if (!entry) {
+                        entry = { dComp: 0, dPure: 0, dWake: 0, lastActiveTime: 0, extraCount: 0, extraSamples: [] };
+                        domainDeltas.set(domain, entry);
                     }
-                    const tm = timeByUrl.get(url);
-                    grp.bookmarkCount += 1;
-                    if (meta) grp.sampleBookmarks.push(meta);
-                    grp.compositeMs += tm?.compositeMs || 0;
-                    grp.pureActiveMs += tm?.pureActiveMs || 0;
-                    grp.wakeCount += tm?.wakeCount || 0;
-                    grp.lastActiveTime = Math.max(grp.lastActiveTime, tm?.lastActiveTime || 0);
-                    grp.visitCount += Number(vm?.visitCount) || 0;
-                    grp.lastVisitTime = Math.max(grp.lastVisitTime, Number(vm?.lastVisitTime) || 0);
+                    entry.dComp += (pm.compositeMs || 0) - (prev?.compositeMs || 0);
+                    entry.dPure += (pm.pureActiveMs || 0) - (prev?.pureActiveMs || 0);
+                    entry.dWake += (pm.wakeCount || 0) - (prev?.wakeCount || 0);
+                    if ((pm.lastActiveTime || 0) > entry.lastActiveTime) entry.lastActiveTime = pm.lastActiveTime || 0;
+                    if (!alreadyInBase) {
+                        entry.extraCount += 1;
+                        if (meta) entry.extraSamples.push(meta);
+                    }
                 }
-                for (const grp of domainGroups.values()) {
+                for (const [domain, baseGrp] of baseDomains) {
+                    const delta = domainDeltas.get(domain);
+                    const grp = delta ? {
+                        ...baseGrp,
+                        bookmarkCount: baseGrp.bookmarkCount + delta.extraCount,
+                        sampleBookmarks: delta.extraSamples.length ? [...baseGrp.sampleBookmarks, ...delta.extraSamples] : baseGrp.sampleBookmarks,
+                        compositeMs: baseGrp.compositeMs + delta.dComp,
+                        pureActiveMs: baseGrp.pureActiveMs + delta.dPure,
+                        wakeCount: baseGrp.wakeCount + delta.dWake,
+                        lastActiveTime: Math.max(baseGrp.lastActiveTime, delta.lastActiveTime)
+                    } : baseGrp;
+                    if (getPrimaryValue(grp) > 0) rows.push(grp);
+                }
+                for (const [domain, delta] of domainDeltas) {
+                    if (baseDomains.has(domain)) continue;
+                    const grp = {
+                        kind: 'domain',
+                        domain,
+                        title: domain,
+                        url: `https://${domain}`,
+                        path: '',
+                        bookmarkCount: delta.extraCount,
+                        sampleBookmarks: delta.extraSamples,
+                        compositeMs: delta.dComp,
+                        pureActiveMs: delta.dPure,
+                        wakeCount: delta.dWake,
+                        lastActiveTime: delta.lastActiveTime,
+                        visitCount: 0,
+                        lastVisitTime: 0
+                    };
                     if (getPrimaryValue(grp) > 0) rows.push(grp);
                 }
             }
@@ -1254,7 +1449,9 @@
     }
 
     async function renderRankingSection(panel, options = {}) {
+        const seq = ++rankingRenderSeq;
         const { liveRows, rankingRows, rangeOutOfBoundsNote } = await computeLiveAndRankingData();
+        if (seq !== rankingRenderSeq || !panel.isConnected) return;
         if (options.liveOnly) {
             const kpiHost = panel.querySelector('[data-role="kpi-strip"]');
             if (kpiHost) populateKpiStrip(kpiHost);
@@ -1383,7 +1580,9 @@
                     el.classList.toggle('is-active', active);
                     el.setAttribute('aria-pressed', String(active));
                 });
+                const seq = ++rankingRenderSeq;
                 const updated = await computeLiveAndRankingData();
+                if (seq !== rankingRenderSeq || !rankList.isConnected) return;
                 populateRankingList(rankList, updated.rankingRows, updated.rangeOutOfBoundsNote);
             }, `info-manage-pill${rankingState.range === val ? ' is-active' : ''}`);
             b.dataset.range = val;
@@ -1407,7 +1606,9 @@
                     el.classList.toggle('is-active', active);
                     el.setAttribute('aria-pressed', String(active));
                 });
+                const seq = ++rankingRenderSeq;
                 const updated = await computeLiveAndRankingData();
+                if (seq !== rankingRenderSeq || !rankList.isConnected) return;
                 populateRankingList(rankList, updated.rankingRows, updated.rangeOutOfBoundsNote);
             }, `info-manage-pill${rankingState.entity === val ? ' is-active' : ''}`);
             b.dataset.entity = val;
@@ -1443,7 +1644,9 @@
         metricSelect.addEventListener('change', async () => {
             rankingState.metric = metricSelect.value;
             saveRankingPreference('metric', rankingState.metric);
+            const seq = ++rankingRenderSeq;
             const updated = await computeLiveAndRankingData();
+            if (seq !== rankingRenderSeq || !rankList.isConnected) return;
             populateRankingList(rankList, updated.rankingRows, updated.rangeOutOfBoundsNote);
         });
         limitSelect.addEventListener('change', () => {
@@ -1457,7 +1660,9 @@
             clearTimeout(filterTimer);
             filterTimer = setTimeout(async () => {
                 rankingState.query = filterInput.value;
+                const seq = ++rankingRenderSeq;
                 const updated = await computeLiveAndRankingData();
+                if (seq !== rankingRenderSeq || !rankList.isConnected) return;
                 populateRankingList(rankList, updated.rankingRows, updated.rangeOutOfBoundsNote);
             }, 120);
         });
@@ -1466,28 +1671,46 @@
     }
 
     function populateKpiStrip(host) {
-        host.replaceChildren();
+        const orphanedText = overview?.referencesReady === true && Number.isFinite(overview?.missingCount)
+            ? String(overview.missingCount)
+            : t('待核对', 'Pending verification');
         const items = [
             [t('正在追踪', 'Active tabs'), String(overview?.activeTabs || 0)],
             [t('已统计网址', 'Recorded URLs'), String(overview?.records?.length || 0)],
-            [t('废弃记录', 'Orphaned records'), String(overview?.missingCount || 0)]
+            [t('废弃记录', 'Orphaned records'), orphanedText]
         ];
+        if (host._kpiValues && host._kpiValues.length === items.length) {
+            for (let i = 0; i < items.length; i++) {
+                if (host._kpiValues[i].textContent !== items[i][1]) host._kpiValues[i].textContent = items[i][1];
+                if (host._kpiLabels[i].textContent !== items[i][0]) host._kpiLabels[i].textContent = items[i][0];
+            }
+            return;
+        }
+        host.replaceChildren();
+        host._kpiValues = [];
+        host._kpiLabels = [];
         for (const [labelText, valueText] of items) {
             const kpi = node('div', '', host, 'info-manage-kpi');
-            node('span', valueText, kpi, 'info-manage-kpi-value');
-            node('span', labelText, kpi, 'info-manage-kpi-label');
+            host._kpiValues.push(node('span', valueText, kpi, 'info-manage-kpi-value'));
+            host._kpiLabels.push(node('span', labelText, kpi, 'info-manage-kpi-label'));
         }
     }
 
     function populateLiveTableBody(tbody, liveRows) {
-        tbody.replaceChildren();
         if (!liveRows.length) {
-            const tr = node('tr', '', tbody, 'info-manage-empty-row');
-            const td = node('td', overview?.legacyLiveUnavailable
+            const emptyText = overview?.legacyLiveUnavailable
                 ? t('当前后台版本无法提供追踪明细，请重新加载扩展后查看。', 'The current background version cannot provide tracking details. Reload the extension to view them.')
                 : overview?.settings?.enabled === false
                 ? t('时间追踪已暂停', 'Time tracking is paused')
-                : t('暂无正在追踪的书签标签页', 'No bookmarked tabs currently being tracked'), tr);
+                : t('暂无正在追踪的书签标签页', 'No bookmarked tabs currently being tracked');
+            if (tbody._liveEmptyText === emptyText && tbody.children.length === 1 && tbody.firstElementChild?.classList.contains('info-manage-empty-row')) {
+                return;
+            }
+            tbody._liveRowMap = null;
+            tbody._liveEmptyText = emptyText;
+            tbody.replaceChildren();
+            const tr = node('tr', '', tbody, 'info-manage-empty-row');
+            const td = node('td', emptyText, tr);
             td.colSpan = 5;
             return;
         }
@@ -1498,35 +1721,85 @@
             BACKGROUND: ['is-bg', t('后台', 'Bg')],
             FROZEN: ['is-frozen', t('暂停', 'Paused')]
         };
+        if (!(tbody._liveRowMap instanceof Map)) {
+            tbody.replaceChildren();
+            tbody._liveRowMap = new Map();
+        }
+        tbody._liveEmptyText = '';
+        const existingMap = tbody._liveRowMap;
+        const activeKeys = new Set();
+        const orderedRows = [];
         for (const row of liveRows) {
-            const tr = node('tr', '', tbody, 'info-manage-live-row');
-            tr.tabIndex = 0;
-            tr.title = `${row.title}\n${row.url}\n${t('点击切换到此标签页', 'Click to switch to this tab')}`;
-            tr.addEventListener('click', () => focusTrackedTab(row.primaryTab));
-            tr.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    focusTrackedTab(row.primaryTab);
-                }
-            });
-
-            const tdState = node('td', '', tr, 'col-state');
+            const key = row.canonicalUrl;
+            activeKeys.add(key);
             const [badgeCls, badgeText] = stateBadges[row.state] || stateBadges.FROZEN;
-            const dot = node('span', '', tdState, `info-manage-state-pill ${badgeCls}`);
-            node('span', '', dot, 'info-manage-state-dot');
-            node('span', badgeText, dot, 'info-manage-state-text');
+            const rowTitle = `${row.title}\n${row.url}\n${t('点击切换到此标签页', 'Click to switch to this tab')}`;
+            const timeText = formatDuration(row.displayTimeMs, true);
+            const wakeText = `${row.wakeCount}${isZh() ? '次' : 'x'}`;
+            const ratioText = `${row.activeRatio}%`;
+            let entry = existingMap.get(key);
+            if (!entry) {
+                const tr = node('tr', '', null, 'info-manage-live-row');
+                tr.tabIndex = 0;
+                tr.dataset.canonicalUrl = key;
+                tr.addEventListener('click', () => focusTrackedTab(tr._primaryTab));
+                tr.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        focusTrackedTab(tr._primaryTab);
+                    }
+                });
+                const tdState = node('td', '', tr, 'col-state');
+                const dot = node('span', '', tdState, `info-manage-state-pill ${badgeCls}`);
+                node('span', '', dot, 'info-manage-state-dot');
+                const stateTextEl = node('span', badgeText, dot, 'info-manage-state-text');
 
-            const tdTitle = node('td', '', tr, 'col-title');
-            const titleCell = node('div', '', tdTitle, 'info-manage-title-cell');
-            titleCell.append(createFaviconElement(row.url, 'bookmark'));
-            node('span', row.title, titleCell, 'info-manage-ellipsis');
-            if (row.tabCount > 1) {
-                node('span', `×${row.tabCount}`, titleCell, 'info-manage-badge');
+                const tdTitle = node('td', '', tr, 'col-title');
+                const titleCell = node('div', '', tdTitle, 'info-manage-title-cell');
+                titleCell.append(createFaviconElement(row.url, 'bookmark'));
+                const titleTextEl = node('span', row.title, titleCell, 'info-manage-ellipsis');
+                const badgeEl = node('span', '', titleCell, 'info-manage-badge');
+                badgeEl.hidden = !(row.tabCount > 1);
+                if (row.tabCount > 1) badgeEl.textContent = `×${row.tabCount}`;
+
+                const tdTime = node('td', timeText, tr, 'col-time');
+                const tdWakes = node('td', wakeText, tr, 'col-wakes');
+                const tdRatio = node('td', ratioText, tr, 'col-ratio');
+                tr.title = rowTitle;
+                tr._primaryTab = row.primaryTab;
+                entry = { tr, dot, stateTextEl, titleTextEl, badgeEl, tdTime, tdWakes, tdRatio };
+                existingMap.set(key, entry);
+            } else {
+                entry.tr._primaryTab = row.primaryTab;
+                if (entry.tr.title !== rowTitle) entry.tr.title = rowTitle;
+                const pillClass = `info-manage-state-pill ${badgeCls}`;
+                if (entry.dot.className !== pillClass) entry.dot.className = pillClass;
+                if (entry.stateTextEl.textContent !== badgeText) entry.stateTextEl.textContent = badgeText;
+                if (entry.titleTextEl.textContent !== row.title) entry.titleTextEl.textContent = row.title;
+                const showBadge = row.tabCount > 1;
+                if (entry.badgeEl.hidden === showBadge) entry.badgeEl.hidden = !showBadge;
+                if (showBadge) {
+                    const badgeLabel = `×${row.tabCount}`;
+                    if (entry.badgeEl.textContent !== badgeLabel) entry.badgeEl.textContent = badgeLabel;
+                }
+                if (entry.tdTime.textContent !== timeText) entry.tdTime.textContent = timeText;
+                if (entry.tdWakes.textContent !== wakeText) entry.tdWakes.textContent = wakeText;
+                if (entry.tdRatio.textContent !== ratioText) entry.tdRatio.textContent = ratioText;
             }
-
-            node('td', formatDuration(row.displayTimeMs, true), tr, 'col-time');
-            node('td', `${row.wakeCount}${isZh() ? '次' : 'x'}`, tr, 'col-wakes');
-            node('td', `${row.activeRatio}%`, tr, 'col-ratio');
+            orderedRows.push(entry.tr);
+        }
+        for (const [key, entry] of Array.from(existingMap.entries())) {
+            if (!activeKeys.has(key)) {
+                entry.tr.remove();
+                existingMap.delete(key);
+            }
+        }
+        for (let i = 0; i < orderedRows.length; i++) {
+            const tr = orderedRows[i];
+            const current = tbody.children[i] || null;
+            if (current === tr) continue;
+            if (typeof tbody.moveBefore === 'function' && tr.isConnected) tbody.moveBefore(tr, current);
+            else tbody.insertBefore(tr, current);
         }
     }
 
@@ -1543,7 +1816,32 @@
         const limitNum = rankingState.limit === 'all' ? rows.length : (Number(rankingState.limit) || RANKING_BATCH_SIZE);
         const total = Math.min(rows.length, limitNum);
         const visible = rows.slice(0, Math.min(total, container._rankingLoadedCount));
-        const renderKey = JSON.stringify([viewKey, outOfBoundsNote, total, container._rankingLoadedCount, visible.map(({ leaves, sampleBookmarks, ...row }) => row)]);
+        const primaryOf = (r) => {
+            if (rankingState.metric === 'wakes') return r.wakeCount;
+            if (rankingState.metric === 'visits') return r.visitCount;
+            return r.compositeMs;
+        };
+        const maxVal = visible.length ? Math.max(1, primaryOf(visible[0]) || 1) : 1;
+        const formatRowVisual = (row) => {
+            const primaryText = rankingState.metric === 'wakes'
+                ? `${row.wakeCount}${isZh() ? '次' : 'x'}`
+                : rankingState.metric === 'visits'
+                    ? `${row.visitCount}${isZh() ? '次' : ''}`
+                    : formatDuration(row.compositeMs, true);
+            const subParts = [];
+            if (rankingState.metric !== 'wakes' && row.wakeCount > 0) subParts.push(`${t('唤醒', 'W')} ${row.wakeCount}`);
+            if (rankingState.metric !== 'visits' && row.visitCount > 0) subParts.push(`${t('访问', 'V')} ${row.visitCount}`);
+            if ((rankingState.metric === 'wakes' || rankingState.metric === 'visits') && row.compositeMs > 0) {
+                subParts.push(formatDuration(row.compositeMs, true));
+            }
+            const barPct = Math.max(3, Math.min(100, Math.round((primaryOf(row) / maxVal) * 100)));
+            return { primaryText, subText: subParts.join(' · '), barPct };
+        };
+        const visuals = visible.map(formatRowVisual);
+        const renderKey = JSON.stringify([viewKey, outOfBoundsNote, total, container._rankingLoadedCount, visible.map((row, idx) => [
+            row.kind, row.canonicalUrl || '', row.id || '', row.title || '', row.url || '', row.path || '',
+            !!row.unbookmarked, row.bookmarkCount || 0, visuals[idx].primaryText, visuals[idx].subText, visuals[idx].barPct
+        ])]);
         if (container._rankingKey === renderKey) return;
         container._rankingKey = renderKey;
         const previousScroll = viewport?.scrollTop || 0;
@@ -1609,14 +1907,8 @@
                 : t('该范围内暂无统计记录', 'No statistics recorded in this range'), container, 'info-manage-empty');
             return;
         }
-        const primaryOf = (r) => {
-            if (rankingState.metric === 'wakes') return r.wakeCount;
-            if (rankingState.metric === 'visits') return r.visitCount;
-            return r.compositeMs;
-        };
-        const maxVal = Math.max(1, primaryOf(visible[0]) || 1);
-
         visible.forEach((row, index) => {
+            const visual = visuals[index];
             const item = node('div', '', container, 'info-ranking-item');
             item._rankingItemKey = JSON.stringify([row.kind, row.canonicalUrl, row.url, row.path, row.title]);
             if (row.url && row.kind === 'bookmark') {
@@ -1648,23 +1940,11 @@
 
             const bar = node('div', '', body, 'info-ranking-bar');
             const fill = node('div', '', bar, 'info-ranking-bar-fill');
-            fill.style.width = `${Math.max(3, Math.min(100, (primaryOf(row) / maxVal) * 100)).toFixed(1)}%`;
+            fill.style.width = `${visual.barPct}%`;
 
             const metricsBox = node('div', '', item, 'info-ranking-metrics');
-            const primaryText = rankingState.metric === 'wakes'
-                ? `${row.wakeCount}${isZh() ? '次' : 'x'}`
-                : rankingState.metric === 'visits'
-                    ? `${row.visitCount}${isZh() ? '次' : ''}`
-                    : formatDuration(row.compositeMs, true);
-            node('span', primaryText, metricsBox, 'info-ranking-primary');
-
-            const subParts = [];
-            if (rankingState.metric !== 'wakes' && row.wakeCount > 0) subParts.push(`${t('唤醒', 'W')} ${row.wakeCount}`);
-            if (rankingState.metric !== 'visits' && row.visitCount > 0) subParts.push(`${t('访问', 'V')} ${row.visitCount}`);
-            if ((rankingState.metric === 'wakes' || rankingState.metric === 'visits') && row.compositeMs > 0) {
-                subParts.push(formatDuration(row.compositeMs, true));
-            }
-            if (subParts.length) node('span', subParts.join(' · '), metricsBox, 'info-ranking-secondary');
+            node('span', visual.primaryText, metricsBox, 'info-ranking-primary');
+            if (visual.subText) node('span', visual.subText, metricsBox, 'info-ranking-secondary');
 
             item.title = `${row.title}${subText ? `\n${subText}` : ''}\n${buildRowMetricSummary(row, index + 1)}`;
         });
@@ -2133,7 +2413,6 @@
                     else {
                         const panel = section.querySelector('.info-manage-section-body');
                         if (panel?.querySelector('[data-ledger-summary]') && overview) {
-                            renderMaintenanceSection(panel);
                             void updateLedgerSummaries();
                         }
                     }
@@ -2187,7 +2466,25 @@
         }
     }
 
+    function releaseClosedCaches() {
+        closeReleaseTimer = null;
+        if (dialog?.open) return;
+        overview = null;
+        recordSource = null;
+        savedRecords = new Map();
+        savedSummaries = new Map();
+        summaryKey = '';
+        baseRankingCache = null;
+        cachedCatalog = null;
+        cachedRankingRows = [];
+        cachedLiveRows = [];
+    }
+
     async function open(options = {}) {
+        if (closeReleaseTimer) {
+            root.clearTimeout(closeReleaseTimer);
+            closeReleaseTimer = null;
+        }
         Object.assign(sectionOpen, readSectionOpen() || {});
         Object.assign(rankingState, readRankingPreferences() || {});
         if (options.section === 'maintenance') sectionOpen.maintenance = true;
@@ -2199,12 +2496,20 @@
             attachDialogLightDismissFallback(dialog);
             dialog.addEventListener('close', () => {
                 summaryRun++;
+                rankingRenderSeq++;
                 stopLiveRefresh();
                 if (statusTimer) {
                     root.clearTimeout(statusTimer);
                     statusTimer = null;
                 }
                 exportMenuTarget = null;
+                cachedCatalog = null;
+                cachedRankingRows = [];
+                cachedLiveRows = [];
+                baseRankingCache = null;
+                dialog.replaceChildren();
+                if (closeReleaseTimer) root.clearTimeout(closeReleaseTimer);
+                closeReleaseTimer = root.setTimeout(releaseClosedCaches, 15000);
             });
         }
         cachedCatalog = null;

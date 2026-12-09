@@ -11,6 +11,7 @@ class BoundedLruMap extends Map {
         super();
         const normalized = Number(maxEntries);
         this.maxEntries = Number.isFinite(normalized) ? Math.max(100, Math.floor(normalized)) : 4000;
+        this.evicted = false;
     }
 
     _trimToLimit() {
@@ -18,7 +19,13 @@ class BoundedLruMap extends Map {
             const oldestKey = this.keys().next().value;
             if (oldestKey === undefined) break;
             super.delete(oldestKey);
+            this.evicted = true;
         }
+    }
+
+    clear() {
+        this.evicted = false;
+        return super.clear();
     }
 
     set(key, value) {
@@ -75,13 +82,22 @@ const FaviconCache = {
     firstInstallFastPathKey: 'bb_favicon_first_install_fast_path_done',
     firstInstallSkipDbReadsRemaining: 0,
     memoryCache: new BoundedLruMap(4000), // {hostname: faviconDataUrl}
+    cacheGeneration: 0,
+    keyGenerations: new Map(),
+    memoryMetaCache: new BoundedLruMap(4000), // {hostname: {source, observedAt}}
     redirectIconCache: new BoundedLruMap(4000), // exact bookmark URL -> favicon after a redirect
+    knownRedirectKeys: new Set(),
+    redirectKeysLoaded: false,
+    redirectKeysPromise: null,
     redirectChecked: new BoundedLruMap(20000),
     redirectQueue: [], redirectReads: 0,
+    browserRefreshTtlMs: 7 * 86400000,
     browserRefreshSeen: new BoundedLruMap(20000),
     browserRefreshQueue: [],
     browserRefreshRunning: 0,
     browserDefaultPromises: new Map(),
+    _syncChannel: null,
+    _syncInstanceId: `fc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     dimensionCache: new BoundedLruMap(3000), // {faviconDataUrl: {width, height}}
     visualProfileCache: new BoundedLruMap(3000), // {faviconDataUrl: visual profile}
     failureCache: new BoundedLruMap(4000), // {hostname: timestamp}
@@ -203,12 +219,7 @@ const FaviconCache = {
             return;
         }
 
-        this.memoryCache.clear();
-        this.redirectIconCache.clear();
-        this.dimensionCache.clear();
-        this.visualProfileCache.clear();
-        this.failureCache.clear();
-        this.cravatarDefaultCheckCache.clear();
+        this._invalidateMemory();
 
         if (this.db) {
             await new Promise((resolve) => {
@@ -224,6 +235,8 @@ const FaviconCache = {
                 }
             });
         }
+
+        this._broadcastSync({ type: 'cache-cleared' });
 
         try {
             localStorage.setItem(this.cacheQualityVersionKey, String(currentVersion));
@@ -341,6 +354,7 @@ const FaviconCache = {
             // 从 IndexedDB 读取
             if (!this.db || this.initPromise) await this.init();
 
+            const generation = this._generation(domain);
             return new Promise((resolve) => {
                 const transaction = this.db.transaction([this.storeName, this.failureStoreName], 'readonly');
 
@@ -349,6 +363,7 @@ const FaviconCache = {
                 const failureRequest = failureStore.get(domain);
 
                 failureRequest.onsuccess = () => {
+                    if (generation !== this._generation(domain)) { resolve(null); return; }
                     if (!ignoreFailureCache && failureRequest.result) {
                         // 检查失败缓存是否过期（默认 24 小时）
                         const age = Date.now() - failureRequest.result.timestamp;
@@ -364,9 +379,14 @@ const FaviconCache = {
                     const request = store.get(domain);
 
                     request.onsuccess = () => {
+                        if (generation !== this._generation(domain)) { resolve(null); return; }
                         if (request.result && this.isStoredFaviconData(request.result.dataUrl)) {
                             // 永久缓存，不检查过期（只有删除书签时才删除缓存）
                             this.memoryCache.set(domain, request.result.dataUrl);
+                            this.memoryMetaCache.set(domain, {
+                                source: request.result.source || 'external',
+                                observedAt: Number(request.result.observedAt) || 0
+                            });
                             resolve(request.result.dataUrl);
                         } else if (request.result) {
                             try {
@@ -391,6 +411,96 @@ const FaviconCache = {
         }
     },
 
+    // 全量清理使全部任务失效；单键清理只影响对应域名或 page: 键。
+    _generation(key) {
+        return `${this.cacheGeneration}:${this.keyGenerations.get(key) || 0}`;
+    },
+
+    _invalidateDomain(domain) {
+        this.keyGenerations.set(domain, (this.keyGenerations.get(domain) || 0) + 1);
+        this.memoryCache.delete(domain);
+        this.memoryMetaCache.delete(domain);
+        this.browserRefreshSeen.delete(domain);
+        this.failureCache.delete(domain);
+        this.pendingRequests.delete(domain);
+    },
+
+    _invalidateMemory() {
+        this.cacheGeneration++;
+        this.keyGenerations.clear();
+        this.pendingRequests.clear();
+        for (const key of ['memoryCache', 'memoryMetaCache', 'redirectIconCache',
+            'knownRedirectKeys', 'redirectChecked', 'browserRefreshSeen', 'failureCache',
+            'dimensionCache', 'visualProfileCache', 'cravatarDefaultCheckCache']) this[key].clear();
+        this.redirectKeysLoaded = false;
+        this.redirectQueue.length = 0;
+        this.browserRefreshQueue.length = 0;
+    },
+
+    _ensureSyncChannel() {
+        if (this._syncChannel || typeof BroadcastChannel !== 'function') return this._syncChannel;
+        try {
+            const channel = new BroadcastChannel('bcs_favicon_sync_v1');
+            channel.addEventListener('message', (event) => {
+                const msg = event && event.data;
+                if (!msg || typeof msg !== 'object' || msg.senderId === this._syncInstanceId) return;
+                if (msg.type === 'redirect-saved' && typeof msg.key === 'string' && msg.key) {
+                    this.knownRedirectKeys.add(msg.key);
+                    this.redirectChecked.delete(msg.key);
+                    if (this.isStoredFaviconData(msg.dataUrl)) {
+                        this.redirectIconCache.set(msg.key, msg.dataUrl);
+                    }
+                } else if (msg.type === 'cache-cleared') {
+                    this._invalidateMemory();
+                } else if (msg.type === 'domain-cleared' && typeof msg.domain === 'string' && msg.domain) {
+                    this._invalidateDomain(msg.domain);
+                }
+            });
+            this._syncChannel = channel;
+        } catch (_) {
+            this._syncChannel = null;
+        }
+        return this._syncChannel;
+    },
+
+    _broadcastSync(payload) {
+        const channel = this._ensureSyncChannel();
+        if (!channel) return;
+        try { channel.postMessage({ ...payload, senderId: this._syncInstanceId }); } catch (_) { }
+    },
+
+    async _ensureRedirectKeysLoaded() {
+        if (this.redirectKeysLoaded) return true;
+        if (this.redirectKeysPromise) return this.redirectKeysPromise;
+        if (!this.db || this.initPromise) await this.init();
+        if (!this.db || typeof IDBKeyRange === 'undefined' || typeof IDBKeyRange.bound !== 'function') return false;
+        this._ensureSyncChannel();
+        const generation = this.cacheGeneration;
+        this.redirectKeysPromise = new Promise((resolve) => {
+            try {
+                const tx = this.db.transaction([this.storeName], 'readonly');
+                const store = tx.objectStore(this.storeName);
+                if (typeof store.getAllKeys !== 'function') { resolve(false); return; }
+                const req = store.getAllKeys(IDBKeyRange.bound('page:', 'page:￿'));
+                req.onsuccess = () => {
+                    if (generation !== this.cacheGeneration) { resolve(false); return; }
+                    const keys = Array.isArray(req.result) ? req.result : [];
+                    for (let i = 0; i < keys.length; i++) {
+                        if (typeof keys[i] === 'string' && keys[i].startsWith('page:')) {
+                            this.knownRedirectKeys.add(keys[i]);
+                        }
+                    }
+                    this.redirectKeysLoaded = true;
+                    resolve(true);
+                };
+                req.onerror = () => resolve(false);
+            } catch (_) {
+                resolve(false);
+            }
+        }).finally(() => { this.redirectKeysPromise = null; });
+        return this.redirectKeysPromise;
+    },
+
     _redirectKey(url) {
         try { const parsed = new URL(url); if (!/^https?:$/.test(parsed.protocol)) return ''; parsed.hash = ''; return `page:${parsed.href}`; }
         catch (_) { return ''; }
@@ -400,6 +510,7 @@ const FaviconCache = {
         const key = this._redirectKey(url);
         if (!key || !this.isStoredFaviconData(dataUrl)) return null;
         if (!this.db || this.initPromise) await this.init();
+        const generation = this._generation(key);
         const chosen = await new Promise((resolve, reject) => {
             const tx = this.db.transaction([this.storeName], 'readwrite');
             const store = tx.objectStore(this.storeName), req = store.get(key);
@@ -412,15 +523,21 @@ const FaviconCache = {
             tx.oncomplete = () => resolve(value);
             tx.onerror = tx.onabort = () => reject(tx.error || new Error('favicon-save-failed'));
         });
-        if (chosen?.dataUrl) { this.redirectIconCache.set(key, chosen.dataUrl); this.redirectChecked.delete(key); }
+        if (generation !== this._generation(key)) return null;
+        if (chosen?.dataUrl) {
+            this.knownRedirectKeys.add(key);
+            this.redirectIconCache.set(key, chosen.dataUrl);
+            this.redirectChecked.delete(key);
+            this._broadcastSync({ type: 'redirect-saved', key, dataUrl: chosen.dataUrl });
+        }
         return chosen?.dataUrl || null;
     },
 
     scheduleRedirectRead(url) {
         const key = this._redirectKey(url);
-        if (!key || this.redirectChecked.has(key) || this.redirectQueue.length >= 10000) return;
+        if (!key || (this.redirectKeysLoaded && !this.knownRedirectKeys.has(key)) || this.redirectChecked.has(key) || this.redirectQueue.length >= 10000) return;
         this.redirectChecked.set(key, true);
-        this.redirectQueue.push({ key, url });
+        this.redirectQueue.push({ key, url, generation: this._generation(key) });
         const drain = () => {
             while (this.redirectReads < 4 && this.redirectQueue.length) {
                 const item = this.redirectQueue.shift(); this.redirectReads++;
@@ -430,7 +547,9 @@ const FaviconCache = {
                         const req = this.db.transaction([this.storeName], 'readonly').objectStore(this.storeName).get(item.key);
                         req.onsuccess = () => resolve(req.result); req.onerror = () => resolve(null);
                     });
+                    if (item.generation !== this._generation(item.key)) return;
                     if (this.isStoredFaviconData(value?.dataUrl) && !this.redirectIconCache.has(item.key)) {
+                        this.knownRedirectKeys.add(item.key);
                         this.redirectIconCache.set(item.key, value.dataUrl);
                         this.redirectChecked.delete(item.key);
                         updateFaviconImages(item.url, value.dataUrl, { exact: true });
@@ -449,9 +568,12 @@ const FaviconCache = {
             const domain = this._getHostnameKey(url);
             if (!domain) return null;
             if (!this.db || this.initPromise) await this.init();
+            const generation = this._generation(domain);
             const source = options.source || 'external';
             const observedAt = Number.isFinite(options.observedAt) ? options.observedAt : Date.now();
             const rank = value => value === 'live' ? 2 : value === 'browser' ? 1 : 0;
+            const hadCachedValid = this.memoryCache.has(domain);
+            const hadFailureInMem = this.failureCache.has(domain);
             const chosen = await new Promise((resolve, reject) => {
                 const transaction = this.db.transaction([this.storeName], 'readwrite');
                 const store = transaction.objectStore(this.storeName);
@@ -468,12 +590,18 @@ const FaviconCache = {
                 transaction.oncomplete = () => resolve(selected);
                 transaction.onerror = transaction.onabort = () => reject(transaction.error || new Error('favicon-save-failed'));
             });
-            if (!chosen) return null;
+            if (!chosen || generation !== this._generation(domain)) return null;
             this.memoryCache.set(domain, chosen.dataUrl);
+            this.memoryMetaCache.set(domain, {
+                source: chosen.source || source,
+                observedAt: Number(chosen.observedAt) || observedAt
+            });
 
-            // 从失败缓存中移除（如果存在）
+            // 从失败缓存中移除（仅在存在失败记录、失败LRU曾发生淘汰或首次写入时开事务）
             this._clearFailureDomain(domain);
-            this.removeFailure(domain);
+            if (hadFailureInMem || this.failureCache.evicted || !hadCachedValid) {
+                this.removeFailure(domain);
+            }
             return chosen.dataUrl;
         } catch (e) {
             return null;
@@ -566,11 +694,7 @@ const FaviconCache = {
             if (!domain) return;
 
             // 清除内存缓存
-            this.memoryCache.delete(domain);
-            this.browserRefreshSeen.delete(domain);
-            this.dimensionCache.clear();
-            this.visualProfileCache.clear();
-            this._clearFailureDomain(domain);
+            this._invalidateDomain(domain);
 
             // 清除 IndexedDB
             if (!this.db || this.initPromise) await this.init();
@@ -578,6 +702,11 @@ const FaviconCache = {
             const transaction = this.db.transaction([this.storeName, this.failureStoreName], 'readwrite');
             transaction.objectStore(this.storeName).delete(domain);
             transaction.objectStore(this.failureStoreName).delete(domain);
+            await new Promise((resolve, reject) => {
+                transaction.oncomplete = resolve;
+                transaction.onerror = transaction.onabort = () => reject(transaction.error);
+            });
+            this._broadcastSync({ type: 'domain-cleared', domain });
 
         } catch (e) {
             // 静默处理
@@ -1009,7 +1138,7 @@ const FaviconCache = {
         const requestPromise = this._fetchFavicon(url, options)
             .catch(() => fallbackIcon)
             .finally(() => {
-                this.pendingRequests.delete(requestKey);
+                if (this.pendingRequests.get(requestKey) === requestPromise) this.pendingRequests.delete(requestKey);
             });
 
         this.pendingRequests.set(requestKey, requestPromise);
@@ -1036,16 +1165,30 @@ const FaviconCache = {
     scheduleBrowserRefresh(url) {
         const domain = this._getHostnameKey(url);
         if (!domain || this.isInvalidUrl(url) || this.browserRefreshSeen.has(domain) || this.browserRefreshQueue.length >= 10000) return;
+        const now = Date.now();
+        const meta = this.memoryMetaCache.get(domain);
+        if (meta && (meta.source === 'browser' || meta.source === 'live') && meta.observedAt > 0 && (now - meta.observedAt) < this.browserRefreshTtlMs) {
+            this.browserRefreshSeen.set(domain, true);
+            return;
+        }
         this.browserRefreshSeen.set(domain, true);
-        this.browserRefreshQueue.push({ domain, url, observedAt: Date.now() });
+        this.browserRefreshQueue.push({ domain, url, observedAt: now, generation: this._generation(domain) });
         const drain = () => {
             while (this.browserRefreshRunning < 4 && this.browserRefreshQueue.length) {
                 const item = this.browserRefreshQueue.shift();
                 this.browserRefreshRunning++;
                 this._loadBrowserCandidate(item.url).then(async dataUrl => {
-                    if (!dataUrl) return;
+                    if (!dataUrl || item.generation !== this._generation(item.domain)) return;
+                    const currentDataUrl = this.memoryCache.get(item.domain);
+                    const currentMeta = this.memoryMetaCache.get(item.domain);
+                    const rank = value => value === 'live' ? 2 : value === 'browser' ? 1 : 0;
+                    const currentSource = currentMeta?.source || '';
+                    const withinTtl = currentMeta?.observedAt > 0 && (item.observedAt - currentMeta.observedAt) < this.browserRefreshTtlMs;
+                    if (currentDataUrl === dataUrl && rank(currentSource) >= rank('browser') && (currentSource === 'live' || withinTtl)) {
+                        return;
+                    }
                     const selected = await this.save(item.url, dataUrl, { source: 'browser', refreshOlderLive: true, observedAt: item.observedAt });
-                    if (selected) updateFaviconImages(item.url, selected);
+                    if (item.generation === this._generation(item.domain) && selected && selected !== currentDataUrl) updateFaviconImages(item.url, selected);
                 }).catch(() => {}).finally(() => { this.browserRefreshRunning--; drain(); });
             }
         };
@@ -1130,9 +1273,11 @@ const FaviconCache = {
     // 中文分支：Cravatar -> Google S2 -> /_favicon
     // 非中文分支：Google S2 -> DuckDuckGo -> t3.gstatic.com -> /_favicon
     async _fetchFavicon(url, options = {}) {
+        if (!this.db || this.initPromise) await this.init();
+        const domain = this._getHostnameKey(url);
+        const generation = this._generation(domain);
         return new Promise(async (resolve) => {
             try {
-                const domain = this._getHostnameKey(url);
                 if (!domain) {
                     resolve(fallbackIcon);
                     return;
@@ -1140,7 +1285,9 @@ const FaviconCache = {
 
                 const browserIcon = await this._loadBrowserCandidate(url);
                 if (browserIcon) {
+                    if (generation !== this._generation(domain)) { resolve(fallbackIcon); return; }
                     const selected = await this.save(url, browserIcon, { source: 'browser' }) || browserIcon;
+                    if (generation !== this._generation(domain)) { resolve(fallbackIcon); return; }
                     updateFaviconImages(url, selected);
                     resolve(selected);
                     return;
@@ -1288,13 +1435,16 @@ const FaviconCache = {
                 }
 
                 if (chosenCandidate && chosenCandidate.dataUrl) {
+                    if (generation !== this._generation(domain)) { resolve(fallbackIcon); return; }
                     const selected = await this.save(url, chosenCandidate.dataUrl, { source: 'external' });
+                    if (generation !== this._generation(domain)) { resolve(fallbackIcon); return; }
                     if (selected) updateFaviconImages(url, selected);
                     resolve(selected || chosenCandidate.dataUrl);
                     return;
                 }
 
                 // 所有源都失败，统一写入失败缓存（含 hard failure）
+                if (generation !== this._generation(domain)) { resolve(fallbackIcon); return; }
                 await this.saveFailure(url);
                 resolve(fallbackIcon);
 
@@ -1760,6 +1910,11 @@ async function warmupFaviconCache(bookmarkUrls) {
             await FaviconCache.init();
         }
 
+        const generation = FaviconCache.cacheGeneration;
+        const indexedRedirects = await FaviconCache._ensureRedirectKeysLoaded();
+        if (generation !== FaviconCache.cacheGeneration) return;
+        const checkRedirects = !indexedRedirects || FaviconCache.knownRedirectKeys.size > 0;
+
         // 批量从 IndexedDB 读取所有域名的 favicon
         const domains = new Set(), redirectKeys = new Set();
         bookmarkUrls.forEach(url => {
@@ -1768,7 +1923,7 @@ async function warmupFaviconCache(bookmarkUrls) {
                     const domain = FaviconCache._getHostnameKey(url);
                     if (!domain) return;
                     domains.add(domain);
-                    redirectKeys.add(FaviconCache._redirectKey(url));
+                    if (checkRedirects) redirectKeys.add(FaviconCache._redirectKey(url));
                 }
             } catch (e) {
                 // 忽略无效URL
@@ -1777,15 +1932,18 @@ async function warmupFaviconCache(bookmarkUrls) {
 
         if (domains.size === 0) return;
 
-        ;
-
         const missingDomains = [];
         for (const domain of domains) {
             if (!FaviconCache.memoryCache.has(domain)) {
                 missingDomains.push(domain);
             }
         }
-        for (const key of redirectKeys) if (key && !FaviconCache.redirectIconCache.has(key)) { missingDomains.push(key); FaviconCache.redirectChecked.set(key, true); }
+        for (const key of redirectKeys) {
+            if (!key || FaviconCache.redirectIconCache.has(key)) continue;
+            if (indexedRedirects && !FaviconCache.knownRedirectKeys.has(key)) continue;
+            missingDomains.push(key);
+            FaviconCache.redirectChecked.set(key, true);
+        }
         if (missingDomains.length === 0) return;
 
         // 批量并行读取（同一事务内派发所有 get，避免跨微任务事务失活且大幅提速）
@@ -1794,11 +1952,22 @@ async function warmupFaviconCache(bookmarkUrls) {
 
         await Promise.all(missingDomains.map((domain) => new Promise((resolve) => {
             try {
+                const keyGeneration = FaviconCache._generation(domain);
                 const request = store.get(domain);
                 request.onsuccess = () => {
+                    if (keyGeneration !== FaviconCache._generation(domain)) { resolve(); return; }
                     if (request.result && FaviconCache.isStoredFaviconData(request.result.dataUrl)) {
-                        if (domain.startsWith('page:')) { FaviconCache.redirectIconCache.set(domain, request.result.dataUrl); FaviconCache.redirectChecked.delete(domain); }
-                        else FaviconCache.memoryCache.set(domain, request.result.dataUrl);
+                        if (domain.startsWith('page:')) {
+                            FaviconCache.knownRedirectKeys.add(domain);
+                            FaviconCache.redirectIconCache.set(domain, request.result.dataUrl);
+                            FaviconCache.redirectChecked.delete(domain);
+                        } else {
+                            FaviconCache.memoryCache.set(domain, request.result.dataUrl);
+                            FaviconCache.memoryMetaCache.set(domain, {
+                                source: request.result.source || 'external',
+                                observedAt: Number(request.result.observedAt) || 0
+                            });
+                        }
                     }
                     resolve();
                 };

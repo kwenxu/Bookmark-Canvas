@@ -46,6 +46,33 @@ function fixture() {
 
 const waitFrame = () => new Promise(resolve => setTimeout(resolve, 60));
 
+test('information controls open exclusively within each overview', async () => {
+  const f = fixture();
+  const secondCard = f.card.cloneNode(true);
+  f.card.after(secondCard);
+  const cleanupFirst = f.window.CanvasInfoMetrics.attach(f.card);
+  const cleanupSecond = f.window.CanvasInfoMetrics.attach(secondCard);
+  try {
+    const selectors = ['.canvas-info-settings', '.canvas-info-fields', '.canvas-info-export'];
+    const controls = selectors.map(selector => f.card.querySelector(selector));
+    const other = secondCard.querySelector('.canvas-info-settings');
+    const click = control => control.querySelector('summary').click();
+    click(other);
+    for (const index of [0, 1, 2, 0, 2, 1]) {
+      click(controls[index]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.deepEqual(controls.map(control => control.open), controls.map((_, i) => i === index));
+      assert.equal(other.open, true, 'another overview has its own control group');
+    }
+    click(controls[1]);
+    assert.equal(controls[1].open, false, 'clicking the open control closes it');
+  } finally {
+    cleanupFirst();
+    cleanupSecond();
+    f.window.close();
+  }
+});
+
 test('information exports include collapsed descendants, hierarchy and statistic snapshots', async () => {
   const f = fixture();
   try {
@@ -316,8 +343,12 @@ test('time settings highlight dates without filtering the tree and use windowed 
     f.resolve();
     await waitFrame();
     const settings = f.card.querySelectorAll('.canvas-info-settings-panel > fieldset');
+    const visitedSevenDays = settings[1].querySelector('[data-preset="7"]');
+    assert.equal(visitedSevenDays.getAttribute('aria-pressed'), 'true');
+    assert.equal(settings[1].querySelector('[data-preset="all"]').getAttribute('aria-pressed'), 'false');
+    assert.ok(f.card.querySelector('[data-node-id="one"] .canvas-info-metric-visited').classList.contains('is-match'));
+    assert.equal(settings[0].querySelector('[data-preset="all"]').getAttribute('aria-pressed'), 'true');
     settings[0].querySelector('[data-preset="7"]').click();
-    settings[1].querySelector('[data-preset="7"]').click();
     settings[2].querySelector('[data-preset="7"]').click();
     await waitFrame();
     const row = f.card.querySelector('[data-node-id="one"]');

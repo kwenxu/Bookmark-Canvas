@@ -93,7 +93,11 @@
                 if (data.senderId === INSTANCE_ID) return;
 
                 if (data.type === 'time-tracking-updated') {
-                    root.TimeTrackingClient?.release();
+                    if (data.cleared === true || typeof root.TimeTrackingClient?.markStale !== 'function') {
+                        root.TimeTrackingClient?.release();
+                    } else {
+                        root.TimeTrackingClient?.markStale(data.revision, data.generation);
+                    }
                     dispatchStatsUpdatedEvent();
                 } else if (data.type === 'stats-snapshot-saved') {
                     const savedAt = Math.max(0, Number(data.savedAt) || 0);

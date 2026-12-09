@@ -339,6 +339,15 @@ function notifyTrackingReferences(command) {
     })();
 }
 
+let trackingReferenceRenewTimer = null;
+
+function stopTrackingReferenceRenewTimer() {
+    if (trackingReferenceRenewTimer && typeof clearInterval === 'function') {
+        clearInterval(trackingReferenceRenewTimer);
+    }
+    trackingReferenceRenewTimer = null;
+}
+
 async function beginBookmarkBulkMute(reason = 'bulk-bookmark-operation', options = {}) {
     const normalizedReason = String(reason || 'bulk-bookmark-operation');
     bookmarkBulkMuteDepth += 1;
@@ -349,6 +358,13 @@ async function beginBookmarkBulkMute(reason = 'bulk-bookmark-operation', options
     bookmarkBulkMuteIgnoreUntil = 0;
     if (bookmarkBulkMuteDepth === 1) {
         notifyTrackingReferences('references-begin');
+        stopTrackingReferenceRenewTimer();
+        if (typeof setInterval === 'function') {
+            trackingReferenceRenewTimer = setInterval(() => {
+                if (bookmarkBulkMuteDepth > 0) notifyTrackingReferences('references-renew');
+                else stopTrackingReferenceRenewTimer();
+            }, 60000);
+        }
         clearBookmarkBulkQueuedEvents();
         try { clearCanvasLazyChangeHints('bulk-bookmark-begin'); } catch (_) { }
     }
@@ -365,6 +381,7 @@ async function endBookmarkBulkMute(reason = '', options = {}) {
         return { active: true, depth: bookmarkBulkMuteDepth, reason: normalizedReason };
     }
 
+    stopTrackingReferenceRenewTimer();
     notifyTrackingReferences('references-end');
     const hadBulkMutations = bookmarkBulkNeedsRefresh;
     const shouldRefreshTree = options.refreshTree !== false && hadBulkMutations;

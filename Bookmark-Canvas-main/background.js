@@ -1212,7 +1212,7 @@ async function fetchImageAsDataUrl(url, options = {}) {
   }, timeoutMs);
 
   try {
-    const res = await fetch(normalizedUrl, { signal: controller.signal, cache: options.cacheMode === 'reload' ? 'reload' : 'default' });
+    const res = await fetch(normalizedUrl, { signal: controller.signal, cache: ['reload', 'no-cache'].includes(options.cacheMode) ? options.cacheMode : 'default' });
     if (!res.ok) {
       const statusCode = Number(res.status) || 0;
       const resultClass = classifyResultByStatus(statusCode);
@@ -1326,8 +1326,12 @@ async function handleTabFaviconUpdate(tabId, changeInfo, tab) {
 
       const now = Date.now();
       const last = processedFavicons.get(tabId);
-      if (last && last.pageUrl === tab.url && last.iconUrl === iconUrl && (now - last.timestamp) < FAVICON_UPDATE_COOLDOWN) return;
-      const request = { pageUrl: tab.url, iconUrl, timestamp: now };
+      // complete 使用 tab 中原有的 URL 时重新验证，避免长 max-age 掩盖站点换图。
+      const revalidate = changeInfo?.status === 'complete'
+        && (!changeInfo?.favIconUrl || (last?.pageUrl === tab.url && last.iconUrl === iconUrl));
+      if (last && last.pageUrl === tab.url && last.iconUrl === iconUrl
+        && (!revalidate || last.revalidate) && (now - last.timestamp) < FAVICON_UPDATE_COOLDOWN) return;
+      const request = { pageUrl: tab.url, iconUrl, timestamp: now, revalidate };
       processedFavicons.set(tabId, request);
 
       if (processedFavicons.size > 1000) {
@@ -1340,7 +1344,7 @@ async function handleTabFaviconUpdate(tabId, changeInfo, tab) {
         minDimensionPx: 16,
         maxBytes: 512 * 1024,
         timeoutMs: 4000,
-        cacheMode: 'reload',
+        cacheMode: revalidate ? 'no-cache' : 'default',
         includeMeta: true
       };
       const isFetchSuccess = (result) => {
