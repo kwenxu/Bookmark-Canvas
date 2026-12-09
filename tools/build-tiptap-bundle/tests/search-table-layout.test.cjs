@@ -73,6 +73,33 @@ test('card and description table refresh keeps every candidate in an active sort
   } finally { h.close(); }
 });
 
+test('tracking table cells distinguish missing records from zero and sort missing last', () => {
+  const h = harness();
+  try {
+    Object.assign(h.context, {
+      currentLang: 'zh_CN', getCurrentLangSafe: () => 'zh_CN',
+      getSavedTabulatorColumnOrder: () => [], formatCanvasTrackingTime: value => `${value}ms`,
+    });
+    vm.runInContext(['hasCanvasSearchTrackingData', 'formatCanvasSearchTrackingMetric', 'applyTabulatorColumnOrder'].map(extract).join('\n'), h.context);
+    const columns = h.context.applyTabulatorColumnOrder([{ field: 'index' }, { field: 'visitCount' }], 'bookmark');
+    const missing = { wakeCount: 0, activeTime: 0, hasTrackingData: false };
+    const zero = { wakeCount: 0, activeTime: 0, hasTrackingData: true };
+    const value = { wakeCount: 3, activeTime: 5000, hasTrackingData: true };
+    for (const field of ['wakeCount', 'activeTime']) {
+      const column = columns.find(col => col.field === field);
+      const cell = row => ({ getValue: () => row[field], getData: () => row });
+      assert.match(column.formatter(cell(missing)), />-</);
+      assert.equal(column.tooltip(cell(missing)), '-');
+      assert.equal(column.formatter(cell(zero)), field === 'wakeCount' ? '0' : '0s');
+      assert.equal(column.tooltip(cell(zero)), field === 'wakeCount' ? '0' : '0秒');
+      const asRow = row => ({ getData: () => row });
+      assert.ok(column.sorter(0, 0, asRow(missing), asRow(zero), null, 'asc') > 0);
+      assert.ok(-column.sorter(0, 0, asRow(missing), asRow(zero), null, 'desc') > 0);
+      assert.ok(column.sorter(0, value[field], asRow(zero), asRow(value), null, 'asc') < 0);
+    }
+  } finally { h.close(); }
+});
+
 test('description content columns never appear in card mode, regardless of result descriptions', () => {
   const h = harness();
   try {

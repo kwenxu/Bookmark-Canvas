@@ -40,6 +40,7 @@ function createHarness() {
     getSearchExportJsonFieldsSet: () => context.jsonFields,
     extractSearchItemTagsSummary: () => '', extractSearchItemNotesSummary: () => '',
     formatSearchItemMarkdownTitleWithNoteColor: (entry, title) => title,
+    formatCanvasTrackingTime: () => '—',
     buildSearchBookmarkPayload: item => ({ title: item.title, url: item.url, type: 'bookmark' }),
     TEMP_SECTION_BUILD_YIELD_EVERY: 50, yieldToMainThread: async () => {},
     isCanvasSearchSelectionModeActive: () => false,
@@ -55,7 +56,7 @@ function createHarness() {
     'getSearchExportSnapshot', 'getSearchExportScopeLabel',
     'getCanvasBookmarkBrowseScopeForFiltering',
     'extractSearchItemLocationDetails', 'extractSearchItemLocationsSummary',
-    'extractSearchItemPathSummary', 'extractSearchItemMetadataSnapshot',
+    'extractSearchItemPathSummary', 'hasCanvasSearchTrackingData', 'formatCanvasSearchTrackingMetric', 'extractSearchItemMetadataSnapshot',
     'getActiveTableExportDataColumns', 'formatTableRowCellPlainText',
     'formatTableRowCellCsvText', 'escapeMarkdownTableCellText',
     'escapeMarkdownLinkTitleText', 'escapeCsvCellText', 'buildSearchMarkdownHeaderLines', 'buildSearchMarkdownGuideLines',
@@ -484,6 +485,28 @@ test('tracking fields share values across table MD/CSV, grid MD and rich JSON; n
     assert.equal(output.items[0].searchMeta.wakeCountRange, undefined);
     const native={title:row.title,url:row.url};h.context.attachSearchMetaToJsonPayloadItem(native,row,false,fields,snapshot);
     assert.equal(native.searchMeta,undefined);
+  } finally { h.close(); }
+});
+
+test('missing tracking data stays distinct from recorded zero across search exports', () => {
+  const h = createHarness();
+  try {
+    const fields = new Set(['wakeCount', 'activeTime']);
+    const missing = { ...h.row, wakeCount: 0, activeTimeMs: 0, hasTrackingData: false };
+    const zero = { ...h.row, wakeCount: 0, activeTimeMs: 0, hasTrackingData: true };
+    for (const field of fields) {
+      assert.equal(h.context.formatTableRowCellPlainText(missing, field, true), '-');
+      assert.equal(h.context.formatTableRowCellCsvText(missing, field, true), '');
+    }
+    assert.equal(h.context.formatTableRowCellPlainText(zero, 'wakeCount', true), '0');
+    assert.equal(h.context.formatTableRowCellPlainText(zero, 'activeTime', true), '0秒');
+    const missingJson = {}, zeroJson = {};
+    const snapshot = h.context.getSearchExportSnapshot();
+    h.context.attachSearchMetaToJsonPayloadItem(missingJson, missing, true, fields, snapshot);
+    h.context.attachSearchMetaToJsonPayloadItem(zeroJson, zero, true, fields, snapshot);
+    assert.equal(missingJson.searchMeta, undefined);
+    assert.equal(zeroJson.searchMeta.wakeCount, 0);
+    assert.equal(zeroJson.searchMeta.activeTimeMs, 0);
   } finally { h.close(); }
 });
 

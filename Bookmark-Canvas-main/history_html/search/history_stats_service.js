@@ -2678,6 +2678,7 @@
                     visitCount: folderStats.totalVisits || 0,
                     lastVisitTime: folderStats.lastVisitTime || (folderStats.topBookmark ? folderStats.topBookmark.lastVisitTime : 0),
                     wakeCount: folderStats.totalWakes, activeTimeMs: folderStats.totalActiveTimeMs, lastActiveTime: folderStats.lastActiveTime,
+                    hasTrackingData: folderStats.hasTrackingData,
                     folderStats
                 };
             }
@@ -2685,8 +2686,9 @@
         }
 
         const canonicalUrl = normalizeHistoryUrl(url);
+        const timeMap = index?.timeMap || globalThis.TimeTrackingClient?.get();
         return { visitCount: 0, lastVisitTime: 0, wakeCount: 0, activeTimeMs: 0, compositeMs: 0, pureActiveMs: 0, lastActiveTime: 0,
-            ...map?.get(canonicalUrl), ...(index?.timeMap || globalThis.TimeTrackingClient?.get())?.get(canonicalUrl) };
+            ...map?.get(canonicalUrl), ...timeMap?.get(canonicalUrl), hasTrackingData: !!timeMap?.has(canonicalUrl) };
 
     }
 
@@ -2700,7 +2702,7 @@
 
         const map = (index && index.urlMap instanceof Map) ? index.urlMap : (index instanceof Map ? index : internalCache.urlMap);
         const timeMap = index?.timeMap || globalThis.TimeTrackingClient?.get();
-        let totalWakes = 0, totalActiveTimeMs = 0, lastActiveTime = 0, topActiveBookmark = null;
+        let totalWakes = 0, totalActiveTimeMs = 0, lastActiveTime = 0, topActiveBookmark = null, hasTrackingData = false;
         let totalVisits = 0;
         let topBookmark = null;
         let maxVisits = 0;
@@ -2724,6 +2726,7 @@
                 if (canonicalUrl) seenCanonical.add(canonicalUrl);
                 totalVisits += visits;
                 const tracked = timeMap?.get(canonicalUrl);
+                if (tracked) hasTrackingData = true;
                 totalWakes += tracked?.wakeCount || 0;
                 totalActiveTimeMs += tracked?.activeTimeMs || 0;
                 lastActiveTime = Math.max(lastActiveTime, tracked?.lastActiveTime || 0);
@@ -2744,7 +2747,7 @@
         }
 
         return {
-            totalVisits, totalWakes, totalActiveTimeMs, lastActiveTime, topActiveBookmark,
+            totalVisits, totalWakes, totalActiveTimeMs, lastActiveTime, topActiveBookmark, hasTrackingData,
             lastVisitTime: maxLastVisit,
             bookmarkCount: validBookmarkCount,
             topBookmark: maxVisits > 0 ? topBookmark : null

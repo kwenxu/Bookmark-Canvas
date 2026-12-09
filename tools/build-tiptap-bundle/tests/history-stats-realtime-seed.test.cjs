@@ -50,4 +50,14 @@ test('loaded history seeds URL edits, nested temporary bookmarks and bulk import
     chrome.storage.onChanged.emit({ 'bcs:section:temp': { newValue: { items: [{ type: 'bookmark', ...temp, title: 'Renamed' }] } } }, 'local');
     assert.equal([...timers.values()].filter(t => t.ms === 220).length, 0, 'known URLs and title-only edits never rescan history');
     assert.equal(reads.length, before);
+    const trackedUrl = stats.normalizeHistoryUrl('https://seed.test/tracked');
+    const emptyUrl = stats.normalizeHistoryUrl('https://seed.test/untracked');
+    const index = { urlMap: new Map(), timeMap: new Map([[trackedUrl, { wakeCount: 0, activeTimeMs: 0 }]]) };
+    assert.equal(stats.getBookmarkStatsFromIndex({ url: 'https://seed.test/tracked' }, index).hasTrackingData, true);
+    assert.equal(stats.getBookmarkStatsFromIndex({ url: 'https://seed.test/untracked' }, index).hasTrackingData, false);
+    assert.notEqual(trackedUrl, emptyUrl);
+    const grouped = stats.computeFolderAggregatedStats([{ url: 'https://seed.test/tracked' }, { url: 'https://seed.test/untracked' }], index);
+    assert.equal(grouped.hasTrackingData, true);
+    assert.equal(grouped.totalWakes, 0);
+    assert.equal(stats.computeFolderAggregatedStats([{ url: 'https://seed.test/untracked' }], index).hasTrackingData, false);
 });

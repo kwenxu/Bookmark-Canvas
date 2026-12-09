@@ -343,7 +343,11 @@
                 continue;
             }
             const av = value(a, sorter.column), bv = value(b, sorter.column);
-            if (['dateAdded', 'lastVisitTime', 'wakeCount', 'activeTime'].includes(sorter.column)) {
+            if (['wakeCount', 'activeTime'].includes(sorter.column) && typeof hasCanvasSearchTrackingData === 'function') {
+                const hasA = hasCanvasSearchTrackingData(rowFor(a) || a, getCanvasBookmarkVisitStats(a));
+                const hasB = hasCanvasSearchTrackingData(rowFor(b) || b, getCanvasBookmarkVisitStats(b));
+                if (hasA !== hasB) return hasA ? -1 : 1;
+            } else if (['dateAdded', 'lastVisitTime', 'wakeCount', 'activeTime'].includes(sorter.column)) {
                 if (!av && bv) return 1;
                 if (av && !bv) return -1;
             }

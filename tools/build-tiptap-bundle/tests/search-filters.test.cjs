@@ -37,7 +37,9 @@ function harness() {
     isCanvasClickSearchQuery: query => /^@热度/.test(query),
     isCanvasTimeSearchQuery: query => /^@最近/.test(query),
     isCanvasHistorySearchQuery: query => /^@创建/.test(query),
+    formatCanvasTrackingTime: () => '—',
   });
+  vm.runInContext(['hasCanvasSearchTrackingData', 'formatCanvasSearchTrackingMetric'].map(extract).join('\n'), context);
   vm.runInContext(filters, context);
   const api = window.CanvasSearchFilters;
   return { window, context, ui, stats, pins, api, close: () => window.close(), load: names => vm.runInContext(names.map(extract).join('\n'), context) };
@@ -1662,6 +1664,43 @@ test('wake/duration commands preserve @time and respect English token boundaries
   } finally { h.close(); }
 });
 
+test('grid details show visit and tracking statistics, missing values, selected ranges, and command previews', () => {
+  const h = harness();
+  try {
+    h.context.isCanvasTimeSearchQuery = q => q === '@最近';
+    h.context.isCanvasClickSearchQuery = q => q === '@热度';
+    h.context.isCanvasWakeSearchQuery = q => q === '@唤醒';
+    h.context.isCanvasActiveTimeSearchQuery = q => q === '@时长';
+    h.context.formatCanvasLastVisitTime = value => value ? '2026-12-01' : '';
+    h.context.formatCanvasTrackingTime = value => `${value}ms`;
+    h.load(['buildCanvasTrackingDetails', 'buildCanvasSearchVisitDetails']);
+    const bookmark = item('tracked', Date.now(), { visitCount: 3, lastVisitTime: 100, wakeCount: 0, activeTimeMs: 1200, hasTrackingData: true });
+    h.ui.query = '@时长';
+    let tracking = h.context.buildCanvasTrackingDetails(bookmark, true, true);
+    assert.match(tracking.html, /唤醒次数: 0/);
+    assert.match(tracking.html, /综合时长: 1200ms/);
+    assert.equal(tracking.entries.find(entry => entry.type === 'activeTime').matched, true);
+    h.ui.query = '@唤醒';
+    assert.equal(h.context.buildCanvasTrackingDetails(bookmark, true).entries.find(entry => entry.type === 'wake').matched, true);
+    h.ui.query = '@最近';
+    let visits = h.context.buildCanvasSearchVisitDetails(bookmark, true);
+    assert.match(visits.html, /最近访问: 2026-12-01/);
+    assert.match(visits.html, /访问次数: 3/);
+    assert.equal(visits.entries.find(entry => entry.type === 'lastVisit').matched, true);
+    h.ui.query = '@热度';
+    assert.equal(h.context.buildCanvasSearchVisitDetails(bookmark, true).entries.find(entry => entry.type === 'visit').matched, true);
+    h.api.state().counted = { preset: '7' };
+    assert.match(h.context.buildCanvasSearchVisitDetails(bookmark, true).html, /访问次数 · 近7天/);
+    const missing = item('missing', Date.now(), { hasTrackingData: false });
+    tracking = h.context.buildCanvasTrackingDetails(missing, true, true);
+    assert.match(tracking.html, /唤醒次数: -/);
+    assert.match(tracking.html, /综合时长: -/);
+    visits = h.context.buildCanvasSearchVisitDetails(missing, true);
+    assert.match(visits.html, /最近访问: -/);
+    assert.match(visits.html, /访问次数 · 近7天: -/);
+  } finally { h.close(); }
+});
+
 test('visit/wake/duration ranges remain independent, intersect at zero, and prune folders without resurrecting leaves', async () => {
   const h = harness();
   try {
@@ -1680,7 +1719,8 @@ test('visit/wake/duration ranges remain independent, intersect at zero, and prun
     assert.equal(pruned.children.length,0);
     state.counted={preset:'all'};state.wakes={preset:'all'};state.activeTime={preset:'all'};state.sort='wakeCount';state.dir='asc';
     h.api.begin('query','system');
-    assert.deepEqual(ids(h.api.sortResults([b,a])),['a','b'],'zero stays after nonzero even ascending');
+    const missing = item('missing', Date.now());
+    assert.deepEqual(ids(h.api.sortResults([missing,a,b])),['b','a','missing'],'recorded zero sorts before positive values; missing remains last');
   } finally { h.close(); }
 });
 

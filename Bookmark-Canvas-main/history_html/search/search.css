@@ -1262,6 +1262,7 @@ body.header-dock-bottom .search-results-panel.view-table .search-panel-resize-ha
 /* 表格操作、计数、子域名、主域名列强制严格居中 */
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="actions"],
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="count"],
+.tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="visitCount"],
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="wakeCount"],
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="activeTime"],
 .tabulator.canvas-search-tabulator .tabulator-cell[tabulator-field="subdomainCount"],
@@ -2985,6 +2986,51 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
     white-space: nowrap;
 }
 .canvas-search-title-help[hidden] { display: none; }
+.canvas-grid-info-metrics {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.5;
+}
+.canvas-grid-info-missing {
+    color: var(--text-tertiary);
+    font-size: 11px;
+    line-height: 1.5;
+}
+.canvas-grid-location-details {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11px;
+}
+.canvas-grid-location-details-heading {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+.canvas-grid-location-values {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 3px 8px;
+    margin: 0;
+}
+.canvas-grid-location-values dt { color: var(--text-tertiary); }
+.canvas-grid-location-values dd {
+    margin: 0;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.canvas-grid-info-field-label { flex: 0 0 auto; color: var(--text-secondary); }
+.canvas-grid-domain-folders {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+.canvas-grid-domain-folders li + li { margin-top: 3px; }
 @media (max-width: 360px) {
     .canvas-search-title-help { white-space: normal; }
 }
@@ -4073,6 +4119,13 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
     padding-top: 2px;
     padding-right: 2px;
 }
+.canvas-grid-bubble-body .search-result-note-text {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
 
 .canvas-grid-bubble-body .canvas-bookmark-location-row {
     display: flex;
@@ -4425,6 +4478,14 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
     margin-bottom: 6px;
     padding: 1px 0;
 }
+.canvas-grid-bubble-body .search-result-creation-time-row > i { display: none; }
+.canvas-grid-bubble-body .canvas-domain-info-row[data-grid-info-field="dateAdded"] .canvas-domain-info-label i { display: none; }
+.canvas-grid-bubble-body > .search-result-stat-row,
+.canvas-grid-bubble-body > .search-result-tracking-row {
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.5;
+}
 
 .canvas-grid-bubble-body .search-result-path-hint.is-expanded {
     display: flex;
@@ -4443,6 +4504,19 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
     min-width: 0;
     flex: 1;
 }
+.canvas-grid-bubble-body .canvas-grid-info-path {
+    display: inline-flex;
+    width: auto;
+    margin: 0;
+    min-width: 0;
+}
+.canvas-grid-info-path-part {
+    border: 0;
+    padding: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+}
 
 .canvas-grid-bubble-body .search-result-path-text mark {
     background: #fff0b3;
@@ -4459,16 +4533,19 @@ html.side-panel-mode .canvas-bookmark-type-toggle.is-domain-active .canvas-bookm
 .canvas-grid-bubble-body .search-result-link-row {
     margin-top: 1px;
     display: flex;
-    align-items: center;
+    align-items: baseline;
+    gap: 6px;
+    overflow: visible;
 }
 
 .canvas-grid-bubble-body .search-result-external-link {
     font-size: 11.5px;
     color: var(--accent-primary);
     text-decoration: none;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     display: inline-flex;
     align-items: center;
     gap: 4px;
