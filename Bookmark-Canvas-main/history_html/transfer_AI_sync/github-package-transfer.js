@@ -2813,6 +2813,7 @@ ${isEn()
 
         return {
             ...(canvasData && typeof canvasData === 'object' ? canvasData : {}),
+            packageScope: 'subset',
             nodes: filteredNodes,
             edges: filteredEdges
         };
@@ -2863,7 +2864,7 @@ ${isEn()
             if (bt !== at) return bt - at;
             return getSelectivePullSortName(a).localeCompare(getSelectivePullSortName(b), undefined, { numeric: true });
         });
-        return { canvasPath, canvasData, items };
+        return { canvasPath, canvasData, items, remoteFiles: classification.files, rootPath };
     }
 
     function showSelectivePullDialog(plan, rootPath) {
@@ -3032,6 +3033,26 @@ ${isEn()
             missingMap.forEach((bytes, path) => {
                 folderFiles.set(path, bytes);
             });
+        }
+        // Copy anchors need the primary file even when its card is not selected.
+        const checked = new Set();
+        for (const [path, bytes] of folderFiles) {
+            if (checked.has(path) || !/\.json$/i.test(path)) continue;
+            checked.add(path);
+            let payload;
+            try { payload = JSON.parse(new TextDecoder().decode(bytes)); } catch (_) { continue; }
+            if (payload?.sectionType !== 'permanent' || !payload.anchorOnly) continue;
+            const dependency = String(payload.inheritFrom || '');
+            if (!dependency || dependency.replace(/\\/g, '/').split('/').includes('..') || /^(?:[a-z]+:|\/)/i.test(dependency)) {
+                throw new Error(t('永久副本的主文件依赖无效。', 'Invalid primary file dependency.'));
+            }
+            const dependencyPath = resolveCanvasNodeRepoPath(dependency, path, plan.remoteFiles, plan.rootPath);
+            const root = normalizeRepoPath(plan.rootPath);
+            if (!dependencyPath || (root && !dependencyPath.startsWith(`${root}/`))) throw new Error(t('缺少永久主文件依赖。', 'Missing primary permanent file dependency.'));
+            if (!folderFiles.has(dependencyPath)) {
+                const dependencies = await downloadRemoteFilesToFolderMap({ api, config, branch, files: [{ path: dependencyPath }], signal });
+                dependencies.forEach((value, key) => folderFiles.set(key, value));
+            }
         }
         const filteredCanvas = buildFilteredSelectiveCanvasData(plan.canvasData, selectedItems);
         folderFiles.set(plan.canvasPath, encodeUtf8Text(getCanvasJsonText(filteredCanvas)));

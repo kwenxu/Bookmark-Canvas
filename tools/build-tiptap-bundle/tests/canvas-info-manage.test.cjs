@@ -176,6 +176,7 @@ test('Info & Tracking modal renders origin banner, live sessions, multi-mode ran
 
   const ctx = dom.getInternalVMContext();
   ctx.globalThis = window;
+  vm.runInContext(fs.readFileSync(path.join(historyRoot, 'bookmark_identity.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(historyRoot, 'canvas_export_info.js'), 'utf8'), ctx);
   vm.runInContext(canonicalSrc, ctx);
   vm.runInContext(clientSrc, ctx);

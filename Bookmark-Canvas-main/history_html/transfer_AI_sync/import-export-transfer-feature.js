@@ -551,7 +551,9 @@ function __buildImportPreviewDataFromTempState(tempState, options = {}) {
 
 function showImportModeConfirmDialog(options = {}) {
     const { isEn } = __getLang();
-    const defaultMode = (options && options.defaultMode === 'overwrite') ? 'overwrite' : 'permanent';
+    const packageScope = options.packageScope;
+    const allowOverwrite = packageScope === undefined || packageScope === 'full';
+    const defaultMode = allowOverwrite && options.defaultMode === 'overwrite' ? 'overwrite' : 'permanent';
     const sourceLabel = String((options && options.sourceLabel) || '').trim();
     const onConfirm = (options && typeof options.onConfirm === 'function') ? options.onConfirm : null;
     const previewData = (options && options.previewData && typeof options.previewData === 'object') ? options.previewData : null;
@@ -597,7 +599,7 @@ function showImportModeConfirmDialog(options = {}) {
                                 <span class="import-mode-option-desc">${permanentDesc}</span>
                             </span>
                         </button>
-                        <button type="button" class="import-mode-option ${defaultMode === 'overwrite' ? 'is-selected' : ''}" data-mode="overwrite">
+                        <button type="button" class="import-mode-option ${defaultMode === 'overwrite' ? 'is-selected' : ''}" data-mode="overwrite" ${allowOverwrite ? '' : 'hidden disabled'}>
                             <span class="import-mode-radio" aria-hidden="true"></span>
                             <span class="import-mode-option-main">
                                 <span class="import-mode-option-title">${overwriteTitle}</span>
@@ -646,7 +648,7 @@ function showImportModeConfirmDialog(options = {}) {
         };
 
         const pickMode = (mode) => {
-            if (mode === 'overwrite') selectedMode = 'overwrite';
+            if (mode === 'overwrite' && allowOverwrite) selectedMode = 'overwrite';
             else selectedMode = 'permanent';
             const optionsWrap = document.getElementById('importModeOptions');
             refreshOverwriteVisibility();
@@ -709,14 +711,15 @@ function showImportModeConfirmDialog(options = {}) {
                             try { await bridge.setImportOverwriteThreshold(v); } catch (_) {}
                         }
                     }
-                    const confirmMsg = isEn
+                    const scopeWarning = packageScope === undefined ? (isEn ? 'This older package has no scope marker and will replace the entire canvas, including cards outside the package. ' : '旧包无法确认是否完整，将替换整张画布（包括包外栏目和卡片）。') : '';
+                    const confirmMsg = scopeWarning + (isEn
                         ? `Overwrite import will use incremental update below ${currentThreshold} differences and full rebuild at or above it. You can undo via Backup. Continue?`
-                        : `覆盖导入会在差异少于 ${currentThreshold} 项时增量更新，达到或超过该值时全量重建。可通过「备份」撤销。继续吗？`;
+                        : `覆盖导入会在差异少于 ${currentThreshold} 项时增量更新，达到或超过该值时全量重建。可通过「备份」撤销。继续吗？`);
                     if (!window.confirm(confirmMsg)) {
                         return;
                     }
                 }
-                const result = { mode: selectedMode, threshold: selectedMode === 'overwrite' ? currentThreshold : null };
+                const result = { mode: selectedMode, threshold: selectedMode === 'overwrite' ? currentThreshold : null, legacyOverwriteConfirmed: selectedMode === 'overwrite' && packageScope === undefined };
                 if (onConfirm) {
                     try { onConfirm(selectedMode, { threshold: result.threshold }); } catch (_) { }
                 }
@@ -1523,6 +1526,21 @@ async function __performOverwriteImport(payload) {
     const bridge = (typeof window !== 'undefined') ? window.CanvasProtocolBridge : null;
     if (!bridge) throw new Error('Storage bridge unavailable.');
 
+    const rawCanvas = parsedStorage['bcs:canvas'];
+    const importCanvas = typeof rawCanvas === 'string' ? JSON.parse(rawCanvas) : rawCanvas;
+    if (importCanvas?.packageScope === 'subset') {
+        throw new Error(isEn ? 'A partial package can only be imported as a new snapshot.' : '局部包只能导入为新快照，不能覆盖整张画布。');
+    }
+    if (importCanvas?.packageScope !== undefined && importCanvas.packageScope !== 'full') {
+        throw new Error(isEn ? 'Invalid package scope.' : '导入包范围标记无效。');
+    }
+    if (!importCanvas?.packageScope && !payload.internalRestore && !payload.legacyOverwriteConfirmed) {
+        const warning = isEn ? 'This older package has no scope marker. Restoring it will replace the entire canvas, including cards outside the package. Continue?' : '旧包无法确认是否完整，恢复将替换整张画布，包括包外的栏目和卡片。仍要覆盖恢复吗？';
+        if (!window.confirm(warning)) throw new Error(isEn ? 'Overwrite cancelled.' : '已取消覆盖恢复。');
+    }
+    const checkedMain = parsedStorage['bcs:perm:main'] || parsedPrimaryState?.['bcs:perm:main'];
+    if (!checkedMain?.tree || checkedMain.__legacySnapshotOnly) throw new Error(isEn ? 'Import package missing permanent main content.' : '导入包缺少永久主体内容。');
+
     // 1. Snapshot current local state to backup slot (undo entry).
     //    Restore-from-backup callers pass skipBackupWrite=true to avoid overwriting the very
     //    backup they're restoring from (fix plan §2.6 step 3).
@@ -2124,6 +2142,7 @@ async function __performOverwriteImport(payload) {
                         parsedStorage: rollbackStorage,
                         parsedPrimaryState: null,
                         importFileName: 'rollback-from-backup',
+                        internalRestore: true,
                         threshold: 0,
                         skipBackupWrite: true
                     });
@@ -2287,6 +2306,17 @@ async function __importBookmarkFilesBatch(type, filesInput, options = {}) {
     const files = Array.from(filesInput || []).filter(Boolean);
     if (!files.length) return { importedFiles: 0, failedFiles: 0, totalBookmarks: 0 };
 
+    const identities = CanvasIdentity.context(CanvasState);
+    const texts = await Promise.all(files.map(file => file.text().catch(() => null)));
+    const jsonByName = new Map();
+    files.forEach((file, index) => {
+        if (!/\.json$/i.test(file.name)) return;
+        try {
+            const name = String(file.name).split('/').pop();
+            if (jsonByName.has(name)) jsonByName.set(name, null); // ambiguous dependency
+            else jsonByName.set(name, JSON.parse(texts[index]));
+        } catch (_) { }
+    });
     const resolvePosition = __buildCanvasBookmarkImportBatchPlacement(type, files.length, options);
     let importedFiles = 0;
     let failedFiles = 0;
@@ -2296,15 +2326,26 @@ async function __importBookmarkFilesBatch(type, filesInput, options = {}) {
     for (let index = 0; index < files.length; index += 1) {
         const file = files[index];
         try {
-            const text = await file.text();
+            let text = texts[index];
+            if (text === null) throw new Error('Unable to read import file');
+            if (/\.json$/i.test(file.name)) {
+                const anchor = JSON.parse(text);
+                if (anchor?.anchorOnly || anchor?.fileRole === 'copy-anchor') {
+                    const main = jsonByName.get(String(anchor.inheritFrom || '').replace(/\\/g, '/').split('/').pop());
+                    if (!main?.tree || main.sectionType !== 'permanent') throw new Error(`Missing primary permanent file: ${anchor.inheritFrom || ''}`);
+                    text = JSON.stringify({ ...main, ...anchor, tree: main.tree, identityMap: main.identityMap, anchorOnly: false, fileRole: 'standalone' });
+                }
+            }
             const canvasPosition = resolvePosition(index);
-            const result = String(type || '').toLowerCase() === 'html'
+            const result = (String(type || '').toLowerCase() === 'html' || (type === 'mixed' && /\.html?$/i.test(file.name)))
                 ? await importHtmlBookmarks(text, file && file.name ? file.name : '', {
+                    identities,
                     canvasPosition,
                     suppressToast: true,
                     suppressSave: true
                 })
                 : await importJsonBookmarks(text, file && file.name ? file.name : '', {
+                    identities,
                     canvasPosition,
                     suppressToast: true,
                     suppressSave: true
@@ -2456,7 +2497,7 @@ function showImportDialog(options = {}) {
                     </div>
                     <div class="import-section-label-large" style="margin-top: 12px;">${isEn ? 'Bookmarks (HTML / JSON)' : '书签文件 (HTML / JSON)'}</div>
                     <div class="import-row import-row-2cols">
-                        <button class="import-option-btn-compact" id="importHtmlBtn" title="${isEn ? 'Import HTML Bookmarks (Supports direct drag of a single .html)' : '导入 HTML 书签（支持直接拖入单个 .html 文件）'}">
+                        <button class="import-option-btn-compact" id="importHtmlBtn" title="${isEn ? 'Import HTML Bookmarks (Supports direct drag of .html or .htm files)' : '导入 HTML 书签（支持直接拖入 .html 或 .htm 文件）'}">
                             <i class="fas fa-code"></i>
                             <span>${isEn ? 'HTML' : 'HTML 书签'}</span>
                         </button>
@@ -2466,7 +2507,7 @@ function showImportDialog(options = {}) {
                         </button>
                     </div>
                 </div>
-                <input type="file" id="canvasFileInput" accept=".zip,.7z,.html,.json" style="display: none;">
+                <input type="file" id="canvasFileInput" accept=".zip,.7z,.html,.htm,.json" style="display: none;">
                 <input type="file" id="canvasFolderInput" webkitdirectory directory style="display: none;">
             </div>
         </div>
@@ -2537,7 +2578,7 @@ function showImportDialog(options = {}) {
 
     document.getElementById('importHtmlBtn').addEventListener('click', () => {
         const input = document.getElementById('canvasFileInput');
-        input.accept = '.html';
+        input.accept = '.html,.htm';
         input.multiple = true;
         input.dataset.type = 'html';
         input.__canvasImportOptions = importOptions;
@@ -2582,6 +2623,7 @@ async function handleFileImport(e) {
     const file = files[0];
     if (!file) return;
 
+    const { isEn } = __getLang();
     const type = e.target.dataset.type;
     const importOptions = (e.target && e.target.__canvasImportOptions && typeof e.target.__canvasImportOptions === 'object')
         ? e.target.__canvasImportOptions
@@ -2626,6 +2668,7 @@ async function handleFileImport(e) {
             const modeResult = await showImportModeConfirmDialog({
                 defaultMode: 'permanent',
                 sourceLabel: file && file.name ? file.name : '',
+                packageScope: JSON.parse(parsedStorage['bcs:canvas'] || '{}').packageScope,
                 previewData
             });
             const mode = (modeResult && typeof modeResult === 'object') ? modeResult.mode : modeResult;
@@ -2639,6 +2682,7 @@ async function handleFileImport(e) {
                     __showImportReloadProgress('overwrite', 'processing');
                     const overwriteParsed = await parseCanvasPackageFromZipFile(file, { importMode: 'overwrite' });
                     await __performOverwriteImport({
+                        legacyOverwriteConfirmed: modeResult.legacyOverwriteConfirmed,
                         parsedTempState: overwriteParsed.tempState,
                         parsedStorage: overwriteParsed.storage,
                         parsedPrimaryState: overwriteParsed.primaryState || parsedPrimaryState,
@@ -2759,6 +2803,7 @@ async function handleFolderImport(e) {
         const modeResult = await showImportModeConfirmDialog({
             defaultMode: 'permanent',
             sourceLabel: folderName,
+            packageScope: JSON.parse(parsed.storage['bcs:canvas'] || '{}').packageScope,
             previewData
         });
         const mode = (modeResult && typeof modeResult === 'object') ? modeResult.mode : modeResult;
@@ -2772,7 +2817,8 @@ async function handleFolderImport(e) {
                 __showImportReloadProgress('overwrite', 'processing');
                 const overwriteParsed = await parseCanvasPackageFromFolderFiles(folderFiles, folderName, { importMode: 'overwrite' });
                 await __performOverwriteImport({
-                    parsedTempState: overwriteParsed.tempState,
+                    legacyOverwriteConfirmed: modeResult.legacyOverwriteConfirmed,
+                        parsedTempState: overwriteParsed.tempState,
                     parsedStorage: overwriteParsed.storage,
                     parsedPrimaryState: overwriteParsed.primaryState || parsed.primaryState,
                     importFileName: folderName,
@@ -2828,6 +2874,7 @@ async function handleFolderImport(e) {
  */
 async function importHtmlBookmarks(html, importFileName = '', options = {}) {
     const { isEn } = __getLang();
+    const identities = options.identities || CanvasIdentity.context(CanvasState);
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
 
@@ -2870,7 +2917,7 @@ async function importHtmlBookmarks(html, importFileName = '', options = {}) {
     const sectionMeta = { source: 'import-html-bookmarks', label: isEn ? 'Import' : '导入', tempKind: 'special' };
     const baseSize = getTempSectionBaseSize(sectionMeta);
     const position = __resolveCanvasImportPlacement(baseSize.width, baseSize.height, options);
-    const sectionId = allocateTempSectionId({
+    const sectionId = identities.section({
         label: sectionMeta.label,
         source: sectionMeta.source
     });
@@ -2889,41 +2936,11 @@ async function importHtmlBookmarks(html, importFileName = '', options = {}) {
         source: sectionMeta.source,
         label: sectionMeta.label,
         tempKind: sectionMeta.tempKind,
+        lineageScope: identities.lineage(),
         items: []
     };
 
-    // 递归转换为临时栏目格式
-    const convertToTempItem = (node) => {
-        const item = {
-            id: allocateTempItemId(sectionId),
-            sectionId: sectionId,
-            title: node.title || (node.url ? (isEn ? 'Untitled' : '未命名') : (isEn ? 'Folder' : '文件夹')),
-            url: node.url || '',
-            type: node.url ? 'bookmark' : 'folder',
-            children: []
-        };
-
-        if (Array.isArray(node.tags) && node.tags.length) {
-            item.tags = node.tags;
-        }
-
-        const note = String(node.note == null ? '' : node.note).replace(/\r\n?/g, '\n').trim();
-        if (note) {
-            const noteColor = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'].includes(String(node.noteColor || '').trim().toLowerCase())
-                ? String(node.noteColor || '').trim().toLowerCase()
-                : 'orange';
-            item.note = note;
-            item.noteColor = noteColor;
-        }
-
-        if (node.children && Array.isArray(node.children)) {
-            item.children = node.children.map(convertToTempItem).filter(Boolean);
-        }
-
-        return item;
-    };
-
-    section.items = items.map(convertToTempItem).filter(Boolean);
+    section.items = identities.items(items, sectionId).items;
 
     CanvasState.tempSections.push(section);
     renderTempNode(section);
@@ -3078,6 +3095,7 @@ function parseNetscapeBookmarkHtml(doc) {
  */
 async function importJsonBookmarks(json, importFileName = '', options = {}) {
     const { isEn } = __getLang();
+    const identities = options.identities || CanvasIdentity.context(CanvasState);
     let data;
     try {
         data = JSON.parse(json);
@@ -3086,6 +3104,10 @@ async function importJsonBookmarks(json, importFileName = '', options = {}) {
             showCanvasToast(isEn ? 'Invalid JSON format.' : '无效的 JSON 格式', 'error');
         }
         return { ok: false, count: 0, section: null };
+    }
+
+    if (data?.anchorOnly === true || data?.fileRole === 'copy-anchor') {
+        throw new Error(isEn ? 'This copy requires its primary permanent file. Import the complete package instead.' : '这个副本文件不含书签树，请连同永久栏目主文件一起导入完整包。');
     }
 
     // Automatically unpack wrapped bookmark API response wrappers / custom envelopes
@@ -3291,35 +3313,6 @@ async function importJsonBookmarks(json, importFileName = '', options = {}) {
         return item;
     };
 
-    // 转换为临时栏目格式
-    const convertToTempItem = (node, sectionId) => {
-        const item = {
-            id: allocateTempItemId(sectionId),
-            sectionId: sectionId,
-            title: node.title,
-            url: node.url || '',
-            type: node.type,
-            children: []
-        };
-
-        const tags = normalizeTagArrayForImport(node.tags);
-        if (tags.length) {
-            item.tags = tags;
-        }
-
-        const noteMeta = normalizeNoteMetaForImport(node.note, node.noteColor);
-        if (noteMeta.note) {
-            item.note = noteMeta.note;
-            item.noteColor = noteMeta.color;
-        }
-
-        if (node.children && Array.isArray(node.children)) {
-            item.children = node.children.map(c => convertToTempItem(c, sectionId)).filter(Boolean);
-        }
-
-        return item;
-    };
-
     let items = [];
     let tempProtocolMeta = null;
     const sectionType = String(data && data.sectionType || '').trim().toLowerCase();
@@ -3348,6 +3341,7 @@ async function importJsonBookmarks(json, importFileName = '', options = {}) {
     // 检测并处理不同格式
     if (looksLikeCanvasPermanentProtocol) {
         ;
+        tempProtocolMeta = { title: data.title, descriptionMd: data.descriptionMd };
         const permanentMetadataMaps = buildPermanentMetadataMapsForImport(data.identityMap);
         const permanentTree = data.tree;
         const roots = permanentTree && Array.isArray(permanentTree.children)
@@ -3517,7 +3511,7 @@ async function importJsonBookmarks(json, importFileName = '', options = {}) {
         };
     const baseSize = getTempSectionBaseSize(sectionMeta);
     const position = __resolveCanvasImportPlacement(baseSize.width, baseSize.height, options);
-    const sectionId = allocateTempSectionId({
+    const sectionId = identities.section({
         label: sectionMeta.label,
         source: sectionMeta.source
     });
@@ -3546,7 +3540,8 @@ async function importJsonBookmarks(json, importFileName = '', options = {}) {
         source: sectionMeta.source,
         label: sectionMeta.label,
         tempKind: sectionMeta.tempKind,
-        items: items.map(item => convertToTempItem(item, sectionId)).filter(Boolean)
+        lineageScope: identities.lineage(tempProtocolMeta && tempProtocolMeta.lineageScope),
+        items: identities.items(items, sectionId).items
     };
     if (protocolDescriptionMd) {
         section.descriptionMd = protocolDescriptionMd;
@@ -3973,6 +3968,7 @@ async function __exportCanvasSubsetPackage(rawMembers, options = {}) {
         });
 
     const canvasFileName = `${exportRoot}.canvas`;
+    canvasData.packageScope = 'subset';
     pushFile(`${exportRoot}/${canvasFileName}`, __formatObsidianCanvasJson(canvasData));
 
     const guideNames = __getExportGuideNamesFromStorage();
@@ -4671,14 +4667,6 @@ async function exportCanvasPackage(options = {}) {
         let contentNodes = [];
 
         if (targetType === 'permanent' || targetType === 'permanent-copy') {
-            // doc 第三轮修复 §2.7: 全屏单卡导出（fullscreen-html / fullscreen-json）的输出
-            // 走 `toBookmarkNode`，该函数只保留 { title, url, type, children }，会主动
-            // 丢弃 node.id / node.parentId。因此 sandbox 命中（syncId 形态）与 live fallback
-            // （chromeId 形态）在这里产生的最终文件**不会**夹带任一种 id，两条路径的输出
-            // 字节级一致，无需再像主 payload 那样做 chromeId→syncId 转换。
-            // 若将来 `toBookmarkNode` 需要保留 id，请改为统一使用
-            //   `bridge.collectIgnoredChromeIdsFromFreshTree` 配合
-            //   `__buildPermanentMainSyncPayload` 的 idsAlreadySyncIds 选项，以保证一致。
             const permanentContent = (__exportSandbox && __exportSandbox.permMain)
                 ? __exportSandbox.permMain
                 : await __ensurePermanentMainContentInBcs();
@@ -4778,7 +4766,10 @@ async function exportCanvasPackage(options = {}) {
                 contentType = 'text/html;charset=utf-8';
                 fileName = `${namePrefix}-${getSafeName(namePart, exportTypeLabel || 'section')}-${ymd}.html`;
             } else {
-                contentString = JSON.stringify(payload, null, 2);
+                const protocolPayload = targetType === 'temp-node'
+                    ? __buildTemporaryObjectJsonPayload({ sectionId: String(descriptor.id || '') })
+                    : await __buildPermanentObjectJsonPayload({ type: targetType, copyId: descriptor.copyId });
+                contentString = JSON.stringify(protocolPayload, null, 2);
                 contentType = 'application/json;charset=utf-8';
                 fileName = `${namePrefix}-${getSafeName(namePart, exportTypeLabel || 'section')}-${ymd}.json`;
             }
@@ -5110,6 +5101,7 @@ async function exportCanvasPackage(options = {}) {
     // - vault 子目录：填写 Exports/bookmark-canvas-export
     // - 独立 vault：留空（file 路径将是永久/临时栏目的 .json 文件）
     const canvasForVault = buildCanvasData({ vaultRelativePrefix: vaultPrefix });
+    canvasForVault.packageScope = 'full';
     const canvasFileName = `${exportRoot}.canvas`;
     files.push({ name: `${exportRoot}/${canvasFileName}`, data: __toUint8(__formatObsidianCanvasJson(canvasForVault)) });
 
@@ -5325,54 +5317,28 @@ function __buildImportedStorageFromCanvasPackage(canvasData, sourceFiles, option
     const findBytes = (relPath) => {
         const normalizedRel = normalizePath(relPath);
         if (!normalizedRel) return null;
-        if (sourceFiles.has(normalizedRel)) {
-            return sourceFiles.get(normalizedRel);
-        }
-
-        const normalizedLeaf = options && options.packageLeaf ? String(options.packageLeaf).trim() : '';
-        const leafSegment = normalizedLeaf ? `${normalizedLeaf}/` : '';
-        if (leafSegment) {
-            const idxRel = normalizedRel.indexOf(leafSegment);
-            if (idxRel >= 0) {
-                const suffixRel = normalizedRel.slice(idxRel);
-                for (const [rawKey, rawValue] of sourceFiles.entries()) {
-                    const normalizedKey = normalizePath(rawKey);
-                    const idxKey = normalizedKey.indexOf(leafSegment);
-                    if (idxKey >= 0 && normalizedKey.slice(idxKey) === suffixRel) {
-                        return rawValue;
-                    }
-                }
-            }
-        }
-
-        let best = null;
-        for (const [rawKey, rawValue] of sourceFiles.entries()) {
-            const normalizedKey = normalizePath(rawKey);
-            if (!normalizedKey) continue;
-            if (normalizedKey === normalizedRel) return rawValue;
-            if (normalizedRel.endsWith(`/${normalizedKey}`)) return rawValue;
-            if (normalizedKey.endsWith(`/${normalizedRel}`)) {
-                if (!best || normalizedKey.length < best.key.length) {
-                    best = { key: normalizedKey, value: rawValue };
-                }
-                continue;
-            }
-            if (normalizedKey.includes(normalizedRel)) return rawValue;
-        }
-        if (best) return best.value;
-
-        // Suffix fallback: strip first segment (e.g. package root folder name) of both paths
-        const stripFirstSegment = (p) => {
-            const parts = p.split('/');
-            return parts.length > 1 ? parts.slice(1).join('/') : p;
+        if (sourceFiles.has(normalizedRel)) return sourceFiles.get(normalizedRel);
+        const entries = Array.from(sourceFiles, ([key, value]) => [normalizePath(key), value]);
+        const uniqueMatch = predicate => {
+            const matches = entries.filter(([key]) => predicate(key));
+            if (matches.length > 1) throw new Error(`Ambiguous permanent file dependency: ${normalizedRel}`);
+            return matches.length ? matches[0][1] : null;
         };
-        const strippedRel = stripFirstSegment(normalizedRel);
-        for (const [rawKey, rawValue] of sourceFiles.entries()) {
-            const normalizedKey = normalizePath(rawKey);
-            if (stripFirstSegment(normalizedKey) === strippedRel) return rawValue;
+        const exact = uniqueMatch(key => key === normalizedRel);
+        if (exact) return exact;
+        const leaf = options.packageLeaf ? `${String(options.packageLeaf).trim()}/` : '';
+        const leafIndex = leaf ? normalizedRel.indexOf(leaf) : -1;
+        if (leafIndex >= 0) {
+            const match = uniqueMatch(key => key.includes(leaf) && key.slice(key.indexOf(leaf)) === normalizedRel.slice(leafIndex));
+            if (match) return match;
         }
-
-        return null;
+        const suffix = uniqueMatch(key => normalizedRel.endsWith(`/${key}`) || key.endsWith(`/${normalizedRel}`));
+        if (suffix) return suffix;
+        // Legacy packages may rename only their top-level directory. Never pick
+        // an arbitrary file when multiple candidates satisfy that fallback.
+        const stripRoot = value => value.split('/').slice(1).join('/');
+        return normalizedRel.includes('/')
+            ? uniqueMatch(key => key.includes('/') && stripRoot(key) === stripRoot(normalizedRel)) : null;
     };
 
     const parsePermanentProtocol = (fileText, requireTree) => {
@@ -5418,20 +5384,29 @@ function __buildImportedStorageFromCanvasPackage(canvasData, sourceFiles, option
         return null;
     };
 
-    const mainNode = permanentNodes.find((node) => String(node.id || '').trim() === 'permanent-section') || permanentNodes[0];
-    if (mainNode) {
-        const mainBytesRaw = findBytes(mainNode.file);
-        const mainBytes = toBytes(mainBytesRaw);
-        if (mainBytes) {
-            try {
-                const mainText = new TextDecoder('utf-8').decode(mainBytes);
-                const mainPayload = parsePermanentProtocol(mainText, true);
-                if (mainPayload) {
-                    storage['bcs:perm:main'] = mainPayload;
-                }
-            } catch (_) { }
+    const mainNode = permanentNodes.find(node => String(node.id || '') === 'permanent-section');
+    const resolveMain = (path, seen = new Set()) => {
+        const normalized = normalizePath(path);
+        if (seen.has(normalized)) throw new Error('Circular permanent file dependency');
+        seen.add(normalized);
+        const bytes = toBytes(findBytes(normalized));
+        const text = bytes && new TextDecoder('utf-8').decode(bytes);
+        let payload = text && parsePermanentProtocol(text, false);
+        if (!payload && text && /\.md$/i.test(normalized)) {
+            const markdown = __parseCanvasMarkdownPayload(text);
+            const { readFileTextByPath } = __buildCanvasPackageFileLookupHelpers(sourceFiles, options.packageLeaf);
+            const resolved = __resolveCanvasMarkdownEmbeddedContent(markdown.contentToParse, normalized, readFileTextByPath);
+            const snapshot = __buildBookmarkTreeSnapshotFromPermanentMarkdown(resolved, markdown.rootMeta);
+            if (snapshot?.[0]) payload = { sectionType: 'permanent', tree: snapshot[0], descriptionMd: markdown.descriptionMarkdown || '', __legacySnapshotOnly: true };
         }
-    }
+        if (!payload) throw new Error(`Missing permanent file: ${normalized}`);
+        if (payload.tree) return payload;
+        const dependency = String(payload.inheritFrom || '');
+        if (!dependency || dependency.replace(/\\/g, '/').split('/').includes('..') || /^(?:[a-z]+:|\/)/i.test(dependency)) throw new Error('Missing or invalid primary permanent file dependency');
+        const parent = normalized.slice(0, normalized.lastIndexOf('/') + 1);
+        return resolveMain(findBytes(parent + dependency) ? parent + dependency : dependency, seen);
+    };
+    storage['bcs:perm:main'] = resolveMain((mainNode || permanentNodes[0]).file);
 
     permanentNodes.forEach((node) => {
         if (!node || node === mainNode) return;
@@ -5494,8 +5469,9 @@ async function parseCanvasPackageFromZipFile(file, options = {}) {
         const canvasText = new TextDecoder('utf-8').decode(zipFiles.get(canvasFileName));
         const canvasData = JSON.parse(canvasText);
         const packageLeaf = canvasFileName.split('/').pop().replace(/\.canvas$/i, '');
-        tempState = __rebuildTempStateFromObsidianCanvasPackage(canvasData, zipFiles, primaryState, { isEn, importMode, packageLeaf });
         storage = __buildImportedStorageFromCanvasPackage(canvasData, zipFiles, { importMode, packageLeaf });
+        if (storage['bcs:perm:main']?.tree) primaryState.permanentTreeSnapshot = [storage['bcs:perm:main'].tree];
+        tempState = __rebuildTempStateFromObsidianCanvasPackage(canvasData, zipFiles, primaryState, { isEn, importMode, packageLeaf });
         if (storage && storage['bcs:perm:main'] && !primaryState['bcs:perm:main']) {
             primaryState['bcs:perm:main'] = storage['bcs:perm:main'];
         }
@@ -5588,8 +5564,9 @@ async function parseCanvasPackageFromFolderFiles(folderFiles, folderName, option
         const canvasText = new TextDecoder('utf-8').decode(folderFiles.get(canvasFileName));
         const canvasData = JSON.parse(canvasText);
         const packageLeaf = canvasFileName.split('/').pop().replace(/\.canvas$/i, '');
-        tempState = __rebuildTempStateFromObsidianCanvasPackage(canvasData, folderFiles, primaryState, { isEn, importMode, packageLeaf });
         storage = __buildImportedStorageFromCanvasPackage(canvasData, folderFiles, { importMode, packageLeaf });
+        if (storage['bcs:perm:main']?.tree) primaryState.permanentTreeSnapshot = [storage['bcs:perm:main'].tree];
+        tempState = __rebuildTempStateFromObsidianCanvasPackage(canvasData, folderFiles, primaryState, { isEn, importMode, packageLeaf });
         if (storage && storage['bcs:perm:main'] && !primaryState['bcs:perm:main']) {
             primaryState['bcs:perm:main'] = storage['bcs:perm:main'];
         }

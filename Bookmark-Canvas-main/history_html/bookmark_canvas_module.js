@@ -5609,19 +5609,25 @@ function getParentLabel(label) {
     return '';
 }
 
+function getTempSectionLineageScope(section) {
+    return String(section && section.lineageScope || '').trim();
+}
+
 function getParentTempSection(section, labelMap = null) {
     if (!section) return null;
     const label = getTempSectionLabel(section);
     if (!label) return null;
     const parentLabel = getParentLabel(label);
     if (!parentLabel) return null;
-    const map = labelMap || buildTempSectionLabelMap();
+    const map = labelMap || buildTempSectionLabelMap(section);
     return map.get(parentLabel) || null;
 }
 
-function buildTempSectionLabelMap() {
+function buildTempSectionLabelMap(owner = null) {
     const map = new Map();
+    const scope = getTempSectionLineageScope(owner);
     CanvasState.tempSections.forEach(section => {
+        if (getTempSectionLineageScope(section) !== scope) return;
         const label = getTempSectionLabel(section);
         if (!label) return;
         if (map.has(label)) {
@@ -5660,12 +5666,13 @@ function propagateTempSectionColor(parentSection, color, options = {}) {
     if (!parentSection) return;
     const parentLabel = getTempSectionLabel(parentSection);
     if (!parentLabel) return;
-    const labelMap = buildTempSectionLabelMap();
+    const labelMap = buildTempSectionLabelMap(parentSection);
     // Duplicate labels are valid, so label-only lineage is safe only when the
     // parent and child labels each resolve to exactly one runtime section.
     if (labelMap.get(parentLabel) !== parentSection) return;
     CanvasState.tempSections.forEach(section => {
         if (!section || section.id === parentSection.id) return;
+        if (getTempSectionLineageScope(section) !== getTempSectionLineageScope(parentSection)) return;
         const label = getTempSectionLabel(section);
         if (label && isDescendantLabel(parentLabel, label)) {
             if (labelMap.get(label) !== section) return;
@@ -5674,6 +5681,15 @@ function propagateTempSectionColor(parentSection, color, options = {}) {
             updateTempSectionColor(section, color, options);
         }
     });
+}
+
+function syncTempSectionColorFromParent(section) {
+    const parentSection = getParentTempSection(section);
+    if (!parentSection || __isTempSectionColorLocked(parentSection)) return false;
+    const nextColor = parentSection.color || getTempSectionDefaultColor(parentSection);
+    updateTempSectionColor(section, nextColor);
+    propagateTempSectionColor(section, nextColor);
+    return true;
 }
 
 function __hasEdgeBetween(nodeA, nodeB) {
@@ -5716,6 +5732,7 @@ function getSplitTempSectionLabel(parentSection) {
     let maxIndex = 0;
 
     CanvasState.tempSections.forEach(section => {
+        if (getTempSectionLineageScope(section) !== getTempSectionLineageScope(parentSection)) return;
         const label = getTempSectionLabel(section);
         if (!label) return;
         const match = label.match(pattern);
@@ -7637,7 +7654,7 @@ function setupCanvasDropFeedback() {
 
             // 3. JSON / HTML 书签文件（支持单文件与多文件批量排版）
             const jsonFiles = droppedFiles.filter(f => /\.json$/i.test(f.name || ''));
-            const htmlFiles = droppedFiles.filter(f => /\.html$/i.test(f.name || ''));
+            const htmlFiles = droppedFiles.filter(f => /\.html?$/i.test(f.name || ''));
             const bookmarkFiles = [...jsonFiles, ...htmlFiles];
 
             if (bookmarkFiles.length > 0) {
@@ -7658,14 +7675,15 @@ function setupCanvasDropFeedback() {
                         }
                     } catch (fileError) {
                         console.error('[Canvas] 读取拖入书签文件失败:', fileError);
-                        showCanvasToast(isEn ? 'Failed to read file' : '读取文件失败', 'error');
+                        const message = typeof fileError?.message === 'string' ? fileError.message.trim() : '';
+                        showCanvasToast(message || (isEn ? 'Failed to read file' : '读取文件失败'), 'error');
                     }
                     return;
                 } else {
                     // 多文件批量排版导入
                     try {
-                        if (typeof __importBookmarkFilesBatch === 'function' && (jsonFiles.length === 0 || htmlFiles.length === 0)) {
-                            const type = jsonFiles.length > 0 ? 'json' : 'html';
+                        if (typeof __importBookmarkFilesBatch === 'function') {
+                            const type = jsonFiles.length && htmlFiles.length ? 'mixed' : jsonFiles.length ? 'json' : 'html';
                             await __importBookmarkFilesBatch(type, bookmarkFiles, {
                                 canvasPosition: { left: dropX, top: dropY }
                             });
@@ -14114,6 +14132,7 @@ async function createTempNode(data, x, y) {
                     const pattern = new RegExp(`^${escapeRegExp(baseLabel)}${separator}(\\d+)$`); // A-1, A-2
                     let maxIndex = 0;
                     CanvasState.tempSections.forEach(sec => {
+                        if (getTempSectionLineageScope(sec)) return;
                         const label = getTempSectionLabel(sec);
                         if (!label) return;
                         const match = label.match(pattern);
@@ -14160,6 +14179,9 @@ async function createTempNode(data, x, y) {
         items: []
     };
     const source = (data && typeof data.source === 'string') ? data.source.trim() : '';
+    if (parentSection && getTempSectionLineageScope(parentSection)) {
+        section.lineageScope = getTempSectionLineageScope(parentSection);
+    }
     if (source && tempKind === 'special') section.source = source;
     const finalBaseSize = getTempSectionBaseSize(section);
     section.width = finalBaseSize.width;
@@ -23462,14 +23484,8 @@ function __renderTempNodeImpl(section, options = {}) {
             updateLockBtn();
             let canvasChanged = false;
             if (wasLocked && !nextLocked && shouldTempColorUnlockSync()) {
-                const parentSection = getParentTempSection(section);
-                if (parentSection && !__isTempSectionColorLocked(parentSection)) {
-                    const nextColor = parentSection.color || getTempSectionDefaultColor(parentSection);
-                    updateTempSectionColor(section, nextColor);
-                    propagateTempSectionColor(section, nextColor);
-                    updateColorHistory(nextColor);
-                    canvasChanged = true;
-                }
+                canvasChanged = syncTempSectionColorFromParent(section);
+                if (canvasChanged) updateColorHistory(section.color);
             }
             saveCanvasNodeUiState();
             if (canvasChanged) saveCanvasManifestOnly();
