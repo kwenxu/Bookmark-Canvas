@@ -27,7 +27,7 @@ function setup() {
     activateSearchResult: index => calls.push(['activate', index]),
     searchCanvasAndRender: () => {}, tempSectionBubbleEl: null,
   });
-  vm.runInContext(['isSearchPanelGridView', 'getSearchBookmarkTitleAction', 'setSearchBookmarkTitleAction', 'getSearchBookmarkTitleUrl', 'bindSearchBookmarkTitleSettings', 'getCanvasTabulatorColumns', 'handleCanvasTabulatorRowClick', 'handleSearchResultsPanelClick'].map(extract).join('\n'), context);
+  vm.runInContext(['isSearchPanelGridView', 'getSearchBookmarkTitleAction', 'setSearchBookmarkTitleAction', 'getSearchBookmarkTitleUrl', 'bindSearchBookmarkTitleSettings', 'formatCanvasSearchVisitCount', 'getCanvasTabulatorColumns', 'handleCanvasTabulatorRowClick', 'handleSearchResultsPanelClick'].map(extract).join('\n'), context);
   return { window, ui, context, calls, close: () => window.close() };
 }
 test('table title opens bookmarks by default, locates folders, and ignores blank cells', async () => {

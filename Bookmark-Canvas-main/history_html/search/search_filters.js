@@ -329,7 +329,11 @@
                 return timestamp || (typeof getItemOrFolderTimestamp === 'function' ? getItemOrFolderTimestamp(item) : 0);
             }
             if (['visitCount', 'lastVisitTime', 'wakeCount', 'activeTime'].includes(field)) {
-                const stats = item[field] !== undefined ? item : getCanvasBookmarkVisitStats(item);
+                const direct = field === 'activeTime'
+                    ? item.activeTimeMs ?? item.activeTime ?? item.header?.activeTimeMs ?? item.header?.activeTime
+                    : item[field] ?? item.header?.[field];
+                if (direct != null) return Number(direct) || 0;
+                const stats = getCanvasBookmarkVisitStats(item);
                 return Number(field === 'activeTime' ? stats.activeTimeMs ?? stats.activeTime : stats[field]) || 0;
             }
             const row = rowFor(item);
@@ -344,8 +348,8 @@
             }
             const av = value(a, sorter.column), bv = value(b, sorter.column);
             if (['wakeCount', 'activeTime'].includes(sorter.column) && typeof hasCanvasSearchTrackingData === 'function') {
-                const hasA = hasCanvasSearchTrackingData(rowFor(a) || a, getCanvasBookmarkVisitStats(a));
-                const hasB = hasCanvasSearchTrackingData(rowFor(b) || b, getCanvasBookmarkVisitStats(b));
+                const hasA = hasCanvasSearchTrackingData(a, getCanvasBookmarkVisitStats(a));
+                const hasB = hasCanvasSearchTrackingData(b, getCanvasBookmarkVisitStats(b));
                 if (hasA !== hasB) return hasA ? -1 : 1;
             } else if (['dateAdded', 'lastVisitTime', 'wakeCount', 'activeTime'].includes(sorter.column)) {
                 if (!av && bv) return 1;

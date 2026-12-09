@@ -7,9 +7,13 @@ const { JSDOM } = require('jsdom');
 const source = fs.readFileSync(path.resolve(__dirname, '../../../Bookmark-Canvas-main/history_html/search/search.js'), 'utf8');
 function extract(name) {
   const start = source.indexOf(`function ${name}(`);
-  const end = source.indexOf('\n}', start);
-  assert.ok(start >= 0 && end >= 0, name);
-  return source.slice(start, end + 2);
+  assert.ok(start >= 0, name);
+  // A brace at the start of a template-string line is not a function boundary.
+  for (let end = source.indexOf('\n}', start); end >= 0; end = source.indexOf('\n}', end + 2)) {
+    const candidate = source.slice(start, end + 2);
+    try { new vm.Script(`(${candidate})`); return candidate; } catch (_) { }
+  }
+  throw new Error(`Unterminated function: ${name}`);
 }
 function harness(item, details, locationData = {}) {
   const dom = new JSDOM(`<!doctype html><div class="search-result-item" data-id="${item.id}" data-index="0"><button class="canvas-bookmark-details-toggle">信息</button><div class="canvas-bookmark-details-collapsible">${details}</div></div><div id="bubble"><div class="canvas-grid-bubble-icon"></div><div class="canvas-grid-bubble-title"></div><div class="canvas-grid-bubble-body"></div></div>`, { url: 'https://canvas.test/' });
@@ -34,7 +38,7 @@ function harness(item, details, locationData = {}) {
     escapeHtml: value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;'),
     requestAnimationFrame: fn => fn(),
   });
-  vm.runInContext(['hasCanvasSearchTrackingData', 'formatCanvasSearchTrackingMetric', 'buildCanvasTrackingDetails', 'buildCanvasSearchVisitDetails', 'parseTablePathParts', 'getCanvasGridLocationDetails', 'renderCanvasGridInfoPath', 'getCanvasGridInfoPathTarget', 'renderCanvasGridLocationDetails', 'applyTabulatorColumnOrder', 'orderCanvasGridInfoFields', 'showGridItemDetailsBubble'].map(extract).join('\n'), context);
+  vm.runInContext(['hasCanvasSearchTrackingData', 'formatCanvasSearchTrackingMetric', 'buildCanvasTrackingDetails', 'formatCanvasSearchVisitCount', 'buildCanvasSearchVisitDetails', 'parseTablePathParts', 'getCanvasGridLocationDetails', 'renderCanvasGridInfoPath', 'getCanvasGridInfoPathTarget', 'renderCanvasGridLocationDetails', 'applyTabulatorColumnOrder', 'orderCanvasGridInfoFields', 'showGridItemDetailsBubble'].map(extract).join('\n'), context);
   return { context, window, bubble, close: () => window.close() };
 }
 test('grid information completes missing metrics without duplicating existing details', () => {
@@ -171,7 +175,10 @@ test('late creation dates update only the still-open location details', () => {
     h.context.fetchPermanentBookmarkDateSingle = (id, callback) => { assert.equal(id, 'a'); finish = callback; };
     h.context.getBookmarkItemCreationTime = () => ({ text: '2024-01-01' });
     h.context.showGridItemDetailsBubble(h.window.document.querySelector('button'), item.id, 0);
+    let repositioned = 0;
+    h.bubble._reposition = () => { repositioned++; };
     finish(1);
+    assert.equal(repositioned, 1);
     assert.equal(h.bubble.querySelector('[data-grid-location-date="0"]').textContent, '2024-01-01');
     h.context.currentGridDetailsItem = { id: 'different' };
     finish(2);
@@ -316,5 +323,132 @@ test('information for a grouped child uses that location instead of its parent',
     assert.match(text, /访问次数: 8/);
     assert.match(text, /唤醒次数: 2/);
     assert.doesNotMatch(text, /访问次数: 99/);
+  } finally { h.close(); }
+});
+
+test('real grouping pipeline never inherits a prime location note or tags into an empty location', () => {
+  const h = harness({ id: 'initial' }, '');
+  try {
+    Object.assign(h.context, {
+      getBookmarkItemParentPathForSearchScope: sub => sub.parentPath || '',
+      getActiveFullscreenSearchScopeForFiltering: () => null,
+      getCanvasBookmarkSearchOrderValue: () => 0,
+      compareCanvasBookmarkScoredPairs: () => 0,
+      getCanvasBookmarkLocationKeyForSearch: sub => `${sub.sectionId}:${sub.id}`,
+      sortBookmarkLocationsCanonical: locations => locations,
+      getBookmarkLocationCanonicalPriority: () => 2,
+      getBookmarkItemCreationTime: sub => ({ timestamp: sub.dateAdded, text: String(sub.dateAdded || ''), dateOnly: String(sub.dateAdded || '') }),
+      normalizeNoteColorForSearch: color => color || 'yellow', NOTE_COLOR_DEFAULT: 'yellow',
+    });
+    vm.runInContext(['buildCanvasBookmarkGroupModel', 'buildCanvasBookmarkGroupedResultsFromModel', 'getBookmarkItemCreationTimesList', 'getBookmarkItemPathsList', 'getBookmarkItemTagsList', 'getBookmarkItemNotesList'].map(extract).join('\n'), h.context);
+    const a = { id: 'a', type: 'bookmark-item', nodeType: 'bookmark', title: 'Same', url: 'https://example.com', source: 'temporary', sectionId: 'one', sectionLabel: '#1', sectionTitle: '工作', note: '工作笔记', tags: [{ color: 'red', text: '重要' }], dateAdded: 10 };
+    const b = { ...a, id: 'b', sectionId: 'two', sectionLabel: '#2', sectionTitle: '个人', note: '', tags: [] };
+    const model = h.context.buildCanvasBookmarkGroupModel([{ item: a, s: 2 }, { item: b, s: 1 }]);
+    const [group] = h.context.buildCanvasBookmarkGroupedResultsFromModel(model);
+    assert.equal(group.rawItem, a);
+    h.context.findSearchResultItemById = () => group;
+    h.context.showGridItemDetailsBubble(h.window.document.querySelector('button'), group.id, 0);
+    for (const field of ['tags', 'note']) {
+      const cells = h.bubble.querySelectorAll(`[data-grid-info-field="${field}"] dd`);
+      assert.equal(cells.length, 2);
+      assert.equal(cells[1].textContent, '-');
+      assert.notEqual(cells[0].textContent, '-');
+    }
+  } finally { h.close(); }
+});
+
+test('path preview puts omissions at their real position and leaves three levels visible', () => {
+  const h = harness({ id: 'a' }, '');
+  try {
+    h.context.searchUiState.query = '工作';
+    const holder = h.window.document.createElement('div');
+    holder.innerHTML = h.context.renderCanvasGridInfoPath('工作 > 前端 > 框架 > React', true);
+    assert.match(holder.querySelector('.search-result-path-preview').textContent, /^工作\s*>\s*\.\.\.\s*>\s*React$/);
+    holder.innerHTML = h.context.renderCanvasGridInfoPath('工作 > 前端 > React', true);
+    assert.equal(holder.querySelector('.search-result-path-ellipsis-toggle'), null);
+    assert.equal(h.context.renderCanvasGridInfoPath('', true), '根目录');
+  } finally { h.close(); }
+});
+
+test('multi-location tags, notes and dates retain color, localized labels and highlighting', () => {
+  const h = harness({ id: 'a' }, '');
+  try {
+    h.context.searchUiState.query = 'hit';
+    h.context.highlightSearchKeywords = text => h.context.escapeHtml(text).replaceAll('hit', '<mark>hit</mark>');
+    h.context.getTagBrowseColorLabel = () => '红色';
+    const holder = h.window.document.createElement('div');
+    holder.innerHTML = h.context.renderCanvasGridLocationDetails([{ tags: [{ color: 'red', text: '' }, { color: 'blue', text: 'hit' }], note: 'hit\nsecond', noteColor: 'blue', text: 'hit' }], true);
+    assert.ok(holder.querySelector('.tag-dot-red'));
+    assert.match(holder.textContent, /红色/);
+    assert.ok(holder.querySelector('.note-color-blue'));
+    for (const field of ['tags', 'note', 'dateAdded']) assert.ok(holder.querySelector(`[data-grid-info-field="${field}"] mark`));
+  } finally { h.close(); }
+});
+
+test('concurrent date requests share IPC and failed lookups may retry', () => {
+  let finish, calls = 0;
+  const context = vm.createContext({ permanentBookmarkDateCache: new Map(), chrome: { runtime: {} }, console,
+    getCanvasBookmarksApiForSearch: () => ({ get(id, callback) { calls++; finish = callback; } }) });
+  vm.runInContext(extract('fetchPermanentBookmarkDateSingle'), context);
+  const values = [];
+  context.fetchPermanentBookmarkDateSingle('same', value => values.push(value));
+  context.fetchPermanentBookmarkDateSingle('same', value => values.push(value));
+  assert.equal(calls, 1);
+  finish([{ dateAdded: 42 }]);
+  assert.deepEqual(values, [42, 42]);
+  context.fetchPermanentBookmarkDateSingle('missing', () => {});
+  finish([]);
+  context.fetchPermanentBookmarkDateSingle('missing', () => {});
+  assert.equal(calls, 3);
+});
+
+test('bubble tag clicks filter results and upward bubbles stay anchored after path expansion', () => {
+  const item = { id: 'a', type: 'bookmark-item', source: 'temporary', parentPath: '一 > 二 > 三 > 四' };
+  const h = harness(item, '<span class="search-result-tag-chip" data-tag-name="重要">重要</span>');
+  try {
+    let searched;
+    Object.assign(h.context, { gridDetailsBubbleEl: null, searchCanvasAndRender: query => { searched = query; } });
+    vm.runInContext(extract('getOrCreateGridDetailsBubble'), h.context);
+    const trigger = h.window.document.querySelector('button');
+    trigger.getBoundingClientRect = () => ({ left: 100, top: 650, bottom: 670, width: 30 });
+    h.context.showGridItemDetailsBubble(trigger, item.id, 0);
+    const bubble = h.window.document.getElementById('searchGridDetailsBubble');
+    let height = 100;
+    Object.defineProperty(bubble, 'offsetHeight', { get: () => height });
+    bubble._reposition();
+    assert.equal(bubble.style.top, '542px');
+    height = 200;
+    bubble.querySelector('.search-result-path-ellipsis-toggle').click();
+    assert.equal(bubble.style.top, '442px');
+    bubble.querySelector('[data-tag-name]').click();
+    assert.equal(searched, '#重要');
+  } finally { h.close(); }
+});
+
+test('single-location production tags localize colors and filter when clicked in the bubble', () => {
+  const item = { id: 'a', type: 'bookmark-item', source: 'temporary', tags: [{ text: '', color: 'red' }] };
+  const h = harness(item, '');
+  try {
+    let searched;
+    Object.assign(h.context, {
+      getBookmarkResultTags: target => target.tags, TAG_SEARCH_COLOR_ALIASES: { red: [] },
+      getTagBrowseColorLabel: (color, isZh) => isZh ? '红色' : 'Red',
+      isZh: true, queryText: '', activeTagBrowseDetail: null,
+      gridDetailsBubbleEl: null, searchCanvasAndRender: query => { searched = query; },
+    });
+    const start = source.indexOf('    const renderBookmarkResultTagMarkers =');
+    const end = source.indexOf('    const getBookmarkResultNotes =', start);
+    vm.runInContext(source.slice(start, end) + '\nthis.renderTags = renderBookmarkResultTagMarkers;', h.context);
+    const details = h.window.document.querySelector('.canvas-bookmark-details-collapsible');
+    details.innerHTML = `<div class="search-result-tags-row">${h.context.renderTags(item)}</div>`;
+    vm.runInContext(extract('getOrCreateGridDetailsBubble'), h.context);
+    h.context.showGridItemDetailsBubble(h.window.document.querySelector('button'), item.id, 0);
+    const tag = h.window.document.querySelector('#searchGridDetailsBubble [data-tag-name]');
+    assert.equal(tag.textContent, '红色');
+    assert.equal(tag.tagName, 'BUTTON');
+    tag.click();
+    assert.equal(searched, '#红色');
+    h.context.isZh = false;
+    assert.match(h.context.renderTags(item), /data-tag-name="Red"/);
   } finally { h.close(); }
 });

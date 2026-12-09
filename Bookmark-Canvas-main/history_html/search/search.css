@@ -9042,3 +9042,48 @@ body.header-dock-bottom .search-history-section .search-history-empty {
 .canvas-search-date-part > span { display: block; margin-bottom: 3px; font-size: 10px; }
 .canvas-search-date-part input { width: 100%; min-height: 28px; text-align: center; }
 .search-results-panel .search-result-empty { overflow-wrap: anywhere; overflow-y: auto; }
+
+/* Keep domain identity and sorted metrics in the same compact key/value layout. */
+#searchGridDetailsBubble .canvas-grid-domain-info .canvas-domain-info-row {
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    font-size: 11px;
+    line-height: 1.5;
+}
+#searchGridDetailsBubble .canvas-grid-domain-info .canvas-domain-info-label {
+    min-width: 0;
+    gap: 0;
+    font-weight: normal;
+    color: var(--text-secondary);
+}
+#searchGridDetailsBubble .canvas-grid-domain-info .canvas-domain-info-label::after { content: ':'; }
+#searchGridDetailsBubble .canvas-grid-domain-info .canvas-domain-info-label i { display: none; }
+#searchGridDetailsBubble .canvas-grid-domain-info .canvas-domain-info-value {
+    flex: 0 1 auto;
+    text-align: left;
+    font-size: inherit;
+    font-weight: normal;
+    color: var(--text-secondary);
+}
+.search-result-tag-strip button.search-result-tag-chip,
+#searchGridDetailsBubble .canvas-grid-location-values .search-result-tag-chip {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    cursor: pointer;
+}
+#searchGridDetailsBubble .canvas-grid-location-values .search-result-note-text {
+    margin-top: 0;
+    font-size: inherit;
+    white-space: pre-wrap;
+    border-left: 3px solid var(--note-color, var(--tag-yellow, #ffd60a));
+    padding-left: 6px;
+}
+
+#searchGridDetailsBubble .canvas-grid-domain-info .canvas-domain-info-subcol {
+    align-items: flex-start;
+}

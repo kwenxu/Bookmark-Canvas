@@ -57,7 +57,7 @@ function createHarness() {
     'getCanvasBookmarkBrowseScopeForFiltering',
     'extractSearchItemLocationDetails', 'extractSearchItemLocationsSummary',
     'extractSearchItemPathSummary', 'hasCanvasSearchTrackingData', 'formatCanvasSearchTrackingMetric', 'extractSearchItemMetadataSnapshot',
-    'getActiveTableExportDataColumns', 'formatTableRowCellPlainText',
+    'getActiveTableExportDataColumns', 'formatCanvasSearchVisitCount', 'formatTableRowCellPlainText',
     'formatTableRowCellCsvText', 'escapeMarkdownTableCellText',
     'escapeMarkdownLinkTitleText', 'escapeCsvCellText', 'buildSearchMarkdownHeaderLines', 'buildSearchMarkdownGuideLines',
     'isSearchResultFolderCandidate', 'buildSearchTableMarkdown', 'buildSearchTableCsv',
@@ -521,5 +521,16 @@ test('rich JSON keeps a zero visit count and its captured range at the top level
     assert.equal(output.items[0].searchMeta.visitCount, 0);
     assert.equal(output.items[0].searchMeta.visitCountRange, undefined);
     assert.deepEqual(JSON.parse(JSON.stringify(output.ranges)), { visitCountRange: { start: 10, end: 20 } });
+  } finally { h.close(); }
+});
+
+test('plain and CSV visit exports preserve window zero and leave missing history empty', () => {
+  const h = createHarness();
+  try {
+    for (const [visitCount, lastVisitTime, text] of [[0, 100, '0'], [0, 0, '-'], [3, 100, '3']]) {
+      const row = { ...h.row, visitCount, lastVisitTime };
+      assert.equal(h.context.formatTableRowCellPlainText(row, 'visitCount', true), text);
+      assert.equal(h.context.formatTableRowCellCsvText(row, 'visitCount', true), text === '-' ? '' : text);
+    }
   } finally { h.close(); }
 });

@@ -222,7 +222,7 @@ test('search export: CSV url exclusion, independent MD/CSV storage, aligned note
     'extractSearchItemTagsSummary',
     'extractSearchItemNotesSummary',
     'extractSearchItemNoteColorsSummary',
-    'formatTableRowCellPlainText',
+    'formatCanvasSearchVisitCount', 'formatTableRowCellPlainText',
     'formatTableRowCellCsvText',
     'buildSearchTableCsv',
     'getSearchTempBubbleScopeBadgeText',

@@ -44,7 +44,7 @@ function createHarness() {
     'renderCanvasSearchPinIndicatorHtml', 'syncCanvasSearchPinIndicators',
     'buildCanvasSearchPinColumn',
     'renderCanvasBookmarkLocationsHtml', 'renderCanvasTableBookmarkLocationsHtml',
-    'isCanvasCardGroupSearchResult', 'getCanvasTabulatorColumns',
+    'isCanvasCardGroupSearchResult', 'formatCanvasSearchVisitCount', 'getCanvasTabulatorColumns',
   ];
   const eventStart = searchSource.indexOf("if (typeof window !== 'undefined'", searchSource.indexOf('function buildCanvasSearchPinColumn('));
   const eventEnd = searchSource.indexOf('\nfunction renderCanvasBookmarkLocationsHtml(', eventStart);

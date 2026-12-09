@@ -51,7 +51,7 @@ function harness() {
       instance._canvasColumnSchemaKey = context.getCanvasTabulatorColumnSchemaKey(context.searchUiState.activeMode, allRows, isZh);
     },
   });
-  vm.runInContext(['getCanvasTabulatorColumns', 'getCanvasTabulatorActiveModeKey', 'getCanvasTabulatorLayoutMode',
+  vm.runInContext(['formatCanvasSearchVisitCount', 'getCanvasTabulatorColumns', 'getCanvasTabulatorActiveModeKey', 'getCanvasTabulatorLayoutMode',
     'getCanvasTabulatorPromotedField', 'getCanvasTabulatorColumnSchemaKey', 'feedCanvasSearchTabulatorData', 'syncCanvasTabulatorEmptyGrid'].map(extract).join('\n'), context);
   const container = dom.window.document.getElementById('canvasSearchTabulatorTable');
   return { context, calls, instance, container, close: () => dom.window.close() };
@@ -325,5 +325,18 @@ test('right scrollbar immediate sync schedules empty grid via rAF instead of syn
     h.context.syncCanvasTabulatorRightScrollbar(true);
     assert.equal(syncGridRuns, 0);
     assert.equal(scheduled, 1);
+  } finally { h.close(); }
+});
+
+test('bookmark and both domain visit columns distinguish a window zero from no history', () => {
+  const h = harness();
+  try {
+    for (const mode of ['bookmark', 'domain-root', 'domain-host']) {
+      const column = h.context.getCanvasTabulatorColumns(true, mode).find(col => col.field === 'visitCount');
+      for (const [visitCount, lastVisitTime, text] of [[0, 100, '0'], [0, 0, '-'], [3, 100, '3']]) {
+        const html = column.formatter({ getValue: () => visitCount, getData: () => ({ visitCount, lastVisitTime }) });
+        assert.match(html, new RegExp(`>${text}<`), mode);
+      }
+    }
   } finally { h.close(); }
 });

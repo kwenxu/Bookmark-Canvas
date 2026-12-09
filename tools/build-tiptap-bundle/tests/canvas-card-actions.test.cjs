@@ -32,13 +32,13 @@ test('more actions and right click share grouped actions and keyboard operation'
     w.showCanvasCardMoreActions(button, { type: 'temporary', sectionId: 'a', sectionElement: card });
     const menu = w.document.getElementById('bookmark-context-menu');
     const entries = [...menu.children].map(el => el.dataset.action || '|');
-    assert.deepEqual(entries.slice(0, 5), ['fullscreen', 'info-overview', 'search-scope', 'locate', '|']);
+    assert.deepEqual(entries.slice(0, 6), ['canvas-move-cut', 'fullscreen', 'info-overview', 'search-scope', 'locate', '|']);
     assert.ok(entries.indexOf('|') < entries.indexOf('pin'));
     assert.deepEqual(entries.slice(-2), ['|', 'delete']);
     assert.equal(button.getAttribute('aria-expanded'), 'true');
-    assert.equal(w.document.activeElement.dataset.action, 'fullscreen');
+    assert.equal(w.document.activeElement.dataset.action, 'canvas-move-cut');
     menu.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-    assert.equal(w.document.activeElement.dataset.action, 'info-overview');
+    assert.equal(w.document.activeElement.dataset.action, 'fullscreen');
     menu.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(button.getAttribute('aria-expanded'), 'false');
     assert.equal(w.document.activeElement, button);
@@ -47,7 +47,7 @@ test('more actions and right click share grouped actions and keyboard operation'
     for (const type of ['permanent', 'permanent-copy', 'md-node']) {
       w.showBookmarkTreeObjectContextMenu({ clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} }, { type, nodeId: 'a', copyId: type === 'permanent-copy' ? 'copy' : '', sectionElement: card });
       const actions = [...menu.children].map(el => el.dataset.action || '|');
-      assert.deepEqual(actions.slice(0, 5), ['fullscreen', 'info-overview', 'search-scope', 'locate', '|']);
+      assert.deepEqual(actions.slice(0, 6), ['canvas-move-cut', 'fullscreen', 'info-overview', 'search-scope', 'locate', '|']);
       assert.ok(actions.includes('pin'));
       assert.ok(!actions.some((action, index) => action === '|' && actions[index - 1] === '|'));
       assert.notEqual(actions.at(-1), '|');
@@ -85,7 +85,7 @@ test('more actions hides available card toolbar actions while right click stays 
       const target = { type, sectionId: 'a', nodeId: 'a', copyId: type === 'permanent-copy' ? 'copy' : '', sectionElement: card };
       w.showCanvasCardMoreActions(trigger, target);
       const children = [...menu.children];
-      assert.deepEqual(children.filter(el => el.dataset.action).map(el => el.dataset.action), expected, type);
+      assert.deepEqual(children.filter(el => el.dataset.action).map(el => el.dataset.action), ['canvas-move-cut', ...expected], type);
       assert.notEqual(children.at(-1).getAttribute('role'), 'separator');
       assert.ok(!children.some((el, i) => el.getAttribute('role') === 'separator' && children[i - 1]?.getAttribute('role') === 'separator'));
       w.showBookmarkTreeObjectContextMenu({ clientX: 10, clientY: 10, preventDefault() {}, stopPropagation() {} }, target);
@@ -132,7 +132,7 @@ test('tree blank-area search scopes permanent main, copies, and temporary cards'
       w.document.body.appendChild(card);
       w.showBlankAreaContextMenu({ target: card, clientX: 10, clientY: 10, preventDefault() {}, stopPropagation() {} }, sectionId, type);
       const actions = [...w.document.querySelectorAll('#bookmark-context-menu .context-menu-item')].map(item => item.dataset.action);
-      assert.deepEqual(actions, ['add-entry-blank', 'info-overview-blank', 'search-scope-blank']);
+      assert.deepEqual(actions, ['add-entry-blank', 'canvas-move-cut-blank', 'info-overview-blank', 'search-scope-blank']);
       w.document.querySelector('[data-action="search-scope-blank"]').click();
       await Promise.resolve();
       const scope = calls.at(-1);

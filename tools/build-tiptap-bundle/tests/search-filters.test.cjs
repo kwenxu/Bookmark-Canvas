@@ -355,7 +355,7 @@ function sortingHarness() {
     getCanvasBookmarkNoteMetaForSearchCached: row => typeof row.note === 'object' ? row.note : { note: row.note || '' },
   });
   h.load(['extractNaturalSortKey', 'compareCanvasSearchNaturalText', 'compareCanvasSearchNaturalPath',
-    'compareCanvasSearchFieldValues', 'isCanvasCardGroupSearchResult', 'buildCanvasTabulatorData', 'getCanvasTabulatorColumns']);
+    'compareCanvasSearchFieldValues', 'isCanvasCardGroupSearchResult', 'buildCanvasTabulatorData', 'formatCanvasSearchVisitCount', 'getCanvasTabulatorColumns']);
   const columns = h.context.getCanvasTabulatorColumns(true, 'bookmark');
   h.sort = (rows, sorters) => {
     Object.assign(h.api.state(), { sort: 'table', manualSort: true, tableField: sorters[0].column, tableSorters: sorters });
@@ -1673,7 +1673,7 @@ test('grid details show visit and tracking statistics, missing values, selected 
     h.context.isCanvasActiveTimeSearchQuery = q => q === '@时长';
     h.context.formatCanvasLastVisitTime = value => value ? '2026-12-01' : '';
     h.context.formatCanvasTrackingTime = value => `${value}ms`;
-    h.load(['buildCanvasTrackingDetails', 'buildCanvasSearchVisitDetails']);
+    h.load(['buildCanvasTrackingDetails', 'formatCanvasSearchVisitCount', 'buildCanvasSearchVisitDetails']);
     const bookmark = item('tracked', Date.now(), { visitCount: 3, lastVisitTime: 100, wakeCount: 0, activeTimeMs: 1200, hasTrackingData: true });
     h.ui.query = '@时长';
     let tracking = h.context.buildCanvasTrackingDetails(bookmark, true, true);
@@ -1733,5 +1733,27 @@ test('highlightSearchKeywords strips @唤醒/@时长/@wakes/@duration/@active co
     assert.equal(h.context.highlightSearchKeywords('Active duration wake guide', '{@duration}'), 'Active duration wake guide');
     assert.equal(h.context.highlightSearchKeywords('唤醒与活跃时长统计', '@时长'), '唤醒与活跃时长统计');
     assert.equal(h.context.highlightSearchKeywords('React active hooks', '@wakes react'), '<mark>React</mark> active hooks');
+  } finally { h.close(); }
+});
+
+test('tracking sorts never build table rows and honor availability on group headers', () => {
+  const h = harness();
+  try {
+    h.context.buildCanvasTabulatorData = () => { assert.fail('metric sort must not construct table rows'); };
+    const rows = [item('missing', 1, { hasTrackingData: false }), item('zero', 1, { header: { hasTrackingData: true }, wakeCount: 0, activeTimeMs: 0 }), item('positive', 1, { hasTrackingData: true, wakeCount: 3, activeTimeMs: 30 })];
+    for (const sort of ['wakeCount', 'activeTime']) for (const dir of ['asc', 'desc']) {
+      Object.assign(h.api.state(), { sort, dir });
+      assert.deepEqual(ids(h.api.sortResults(rows)), dir === 'asc' ? ['zero', 'positive', 'missing'] : ['positive', 'zero', 'missing']);
+    }
+  } finally { h.close(); }
+});
+
+test('a historically visited bookmark displays a zero count within the selected window', () => {
+  const h = harness();
+  try {
+    h.context.formatCanvasLastVisitTime = () => 'earlier';
+    h.load(['formatCanvasSearchVisitCount', 'buildCanvasSearchVisitDetails']);
+    h.api.state().counted = { preset: '7' };
+    assert.match(h.context.buildCanvasSearchVisitDetails(item('old', 1, { visitCount: 0, lastVisitTime: 1 }), true).html, /访问次数 · 近7天: 0/);
   } finally { h.close(); }
 });
