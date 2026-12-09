@@ -646,6 +646,7 @@ function showCardGroupContextMenu(event, node) {
     const labels = __cardGroupContextMenuLabels(node);
     const lang = (typeof currentLang !== 'undefined') ? currentLang : 'zh_CN';
     const items = [
+        { action: 'card-group-context-move', label: String(lang).toLowerCase().startsWith('en') ? 'Cut for move' : '移动剪切', icon: 'cut' },
         { action: 'card-group-context-rename', label: labels.rename, icon: 'edit' },
         { action: 'card-group-context-color', label: labels.color, icon: 'palette' },
         { action: 'card-group-context-search', label: labels.search, icon: 'search' },
@@ -699,7 +700,8 @@ function showCardGroupContextMenu(event, node) {
             } else {
                 menu.style.display = 'none';
             }
-            __cardGroupHandleContextMenuAction(action, node, { anchorPoint });
+            if (action === 'card-group-context-move') window.CanvasMove.prepare({ type: 'md-node', nodeId: node.id });
+            else __cardGroupHandleContextMenuAction(action, node, { anchorPoint });
         });
     });
     menu.style.position = 'fixed';

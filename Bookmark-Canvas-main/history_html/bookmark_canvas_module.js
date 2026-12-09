@@ -4061,6 +4061,7 @@ function createInitialDemoTemplate() {
 - **创建空白卡片**：双击画布空白处
 - **创建卡片组**：框选多个元素后创建组，或右键画布空白处创建空组
 - **画布元素**：永久栏目及其副本、临时栏目、空白栏目、卡片组、连接线
+- **快速移动**：右键卡片或卡片组选择“移动剪切”，再在画布空白处右键确认移动；卡片组连同组内元素移动，连接线不作为移动对象。待移动状态关闭页面后保留。
 
 ---
 ### 连接线
@@ -4099,6 +4100,7 @@ _提示：此卡片可自由编辑或删除_
 - **Create blank card**: Double-click on canvas blank area
 - **Create card group**: Drag-select multiple elements and create a group, or right-click a blank canvas area to create an empty group
 - **Canvas elements**: Permanent section and copies, temporary sections, blank cards, card groups, and connection lines
+- **Move quickly**: Right-click a card or card group and choose “Cut for move”, then right-click an empty canvas position to confirm. Groups move with their contents; lines cannot be moved this way. The pending move remains after closing the page.
 
 ---
 ### Connection Lines
@@ -4153,6 +4155,14 @@ _Tip: This card can be freely edited or deleted_
 
 ---
 
+### 画布元素快速移动
+
+- **\`Alt / Option + Shift + X\`**：鼠标指向卡片或卡片组，标记待移动
+- **\`Alt / Option + Shift + V\`**：鼠标指向画布空白处，确认移动到该位置
+- 也可在右键菜单中标记、确认或取消；待移动状态关闭页面后保留。这两个快捷键固定，文本编辑时不会触发。
+
+---
+
 ### 批量/选中操作（批量模式）
 
 - **\`Ctrl / Command + A\`**：选中光标所在栏目中的全部书签/文件夹
@@ -4192,7 +4202,7 @@ _Tip: This card can be freely edited or deleted_
 
 ---
 
-_快捷键可在左上角「管理」中自定义_
+_部分快捷键可在左上角「管理」中自定义_
 `;
 
     // 英文版：快捷操作（Markdown-first）
@@ -4213,6 +4223,14 @@ _快捷键可在左上角「管理」中自定义_
 ### Space Key Operations
 
 - **\`Space + Left Click\` (hold)**: Drag global canvas
+
+---
+
+### Move Canvas Elements
+
+- **\`Alt / Option + Shift + X\`**: Point at a card or card group to mark it for moving
+- **\`Alt / Option + Shift + V\`**: Point at an empty canvas position to confirm the move
+- You can also mark, confirm, or cancel from the context menu. A pending move remains after closing the page. These shortcuts are fixed and do not run while editing text.
 
 ---
 
@@ -4262,7 +4280,7 @@ _快捷键可在左上角「管理」中自定义_
 
 ---
 
-_Shortcuts can be customized in the "Manage" button at top-left_
+_Some shortcuts can be customized in the "Manage" button at top-left_
 `;
 
     const bookmarkGuideHtml_zh = `<h2>画布基础</h2>
@@ -4278,6 +4296,7 @@ _Shortcuts can be customized in the "Manage" button at top-left_
 <li><strong>创建空白卡片</strong>：双击画布空白处</li>
 <li><strong>创建卡片组</strong>：框选多个元素后创建组，或右键画布空白处创建空组</li>
 <li><strong>画布元素</strong>：永久栏目及其副本、临时栏目、空白栏目、卡片组、连接线</li>
+<li><strong>快速移动</strong>：右键卡片或卡片组选择“移动剪切”，再在画布空白处右键确认移动；卡片组连同组内元素移动，连接线不作为移动对象。待移动状态关闭页面后保留。</li>
 </ul>
 <hr>
 <h3>连接线</h3>
@@ -4322,6 +4341,7 @@ _Shortcuts can be customized in the "Manage" button at top-left_
 <li><strong>Create blank card</strong>: Double-click on canvas blank area</li>
 <li><strong>Create card group</strong>: Drag-select multiple elements and create a group, or right-click a blank canvas area to create an empty group</li>
 <li><strong>Canvas elements</strong>: Permanent section and copies, temporary sections, blank cards, card groups, and connection lines</li>
+<li><strong>Move quickly</strong>: Right-click a card or card group and choose “Cut for move”, then right-click an empty canvas position to confirm. Groups move with their contents; lines cannot be moved this way. The pending move remains after closing the page.</li>
 </ul>
 <hr>
 <h3>Connection Lines</h3>
@@ -4381,6 +4401,13 @@ _Shortcuts can be customized in the "Manage" button at top-left_
 </ul>
 
 <hr>
+<h3>画布元素快速移动</h3>
+<ul>
+<li><strong><code>Alt / Option + Shift + X</code></strong>：鼠标指向卡片或卡片组，标记待移动</li>
+<li><strong><code>Alt / Option + Shift + V</code></strong>：鼠标指向画布空白处，确认移动到该位置</li>
+<li>也可在右键菜单中标记、确认或取消；待移动状态关闭页面后保留。这两个快捷键固定，文本编辑时不会触发。</li>
+</ul>
+<hr>
 <h3>批量/选中操作（批量模式）</h3>
 <ul>
 <li><strong><code>Ctrl / Command + A</code></strong>：选中光标所在栏目中的全部书签/文件夹</li>
@@ -4419,7 +4446,7 @@ _Shortcuts can be customized in the "Manage" button at top-left_
 <li><strong>常用操作</strong>：全屏、定位、置顶、颜色、重命名、删除、复制源码、导出当前</li>
 </ul>
 <hr>
-<p><em>快捷键可在左上角「管理」中自定义</em></p>
+<p><em>部分快捷键可在左上角「管理」中自定义</em></p>
 `;
 
     const shortcutGuideHtml_en = `<h2>Quick Actions</h2>
@@ -4442,6 +4469,13 @@ _Shortcuts can be customized in the "Manage" button at top-left_
 <li><strong><code>Space + Left Click</code> (hold)</strong>: Drag global canvas</li>
 </ul>
 
+<hr>
+<h3>Move Canvas Elements</h3>
+<ul>
+<li><strong><code>Alt / Option + Shift + X</code></strong>: Point at a card or card group to mark it for moving</li>
+<li><strong><code>Alt / Option + Shift + V</code></strong>: Point at an empty canvas position to confirm the move</li>
+<li>You can also mark, confirm, or cancel from the context menu. A pending move remains after closing the page. These shortcuts are fixed and do not run while editing text.</li>
+</ul>
 <hr>
 <h3>Batch / Selection Operations (Batch Mode)</h3>
 <ul>
@@ -4488,10 +4522,13 @@ _Shortcuts can be customized in the "Manage" button at top-left_
 <li><strong>Common actions</strong>: Fullscreen, locate, pin, color, rename, delete, copy source, export current</li>
 </ul>
 <hr>
-<p><em>Shortcuts can be customized in the &quot;Manage&quot; button at top-left</em></p>
+<p><em>Some shortcuts can be customized in the &quot;Manage&quot; button at top-left</em></p>
 `;
 
     const batchFeatureHtml_zh = `<h2>特色功能</h2>
+<h3>快速移动</h3>
+<p>右键卡片标记待移动，再在画布空白处确认；卡片组会连同组内元素一起移动，待移动状态关闭页面后保留。</p>
+<hr>
 <h3>全屏与跳转</h3>
 <ul>
 <li><strong>全屏模式</strong>：全屏放大当前栏目卡片，适用于<span style="color: #66bbff">侧边栏</span></li>
@@ -4552,6 +4589,9 @@ _Shortcuts can be customized in the "Manage" button at top-left_
 `;
 
     const batchFeatureHtml_en = `<h2>Features</h2>
+<h3>Move Quickly</h3>
+<p>Mark a card for moving from its context menu, then confirm at an empty canvas position. Groups move with their contents; a pending move remains after closing the page.</p>
+<hr>
 <h3>Fullscreen and Navigation</h3>
 <ul>
 <li><strong>Fullscreen mode</strong>: Expand current section card to fullscreen, suitable for the <span style="color: #66bbff">side panel</span></li>
@@ -4817,6 +4857,11 @@ _Tip: This card can be freely edited or deleted_
 
     // 中文版：特色功能（Markdown-first）
     const batchFeatureMarkdown_zh = `## 特色功能
+### 快速移动
+- **移动卡片**：右键标记待移动，再在画布空白处确认；卡片组会连同组内元素一起移动，待移动状态关闭页面后保留。
+
+---
+
 ### 全屏与跳转
 - **全屏模式**：全屏放大当前栏目卡片，适用于<span style="color: #66bbff">侧边栏</span>
 - **跳转**：在全屏模式下，可通过「目录侧」或搜索中的「卡片模式」条目点击快速切换卡片跳转
@@ -4871,6 +4916,11 @@ _提示：此卡片可自由编辑或删除_
 
     // 英文版：特色功能（Markdown-first）
     const batchFeatureMarkdown_en = `## Features
+### Move Quickly
+- **Move cards**: Mark a card for moving from its context menu, then confirm at an empty canvas position. Groups move with their contents; a pending move remains after closing the page.
+
+---
+
 ### Fullscreen and Navigation
 - **Fullscreen mode**: Expand current section card to fullscreen, suitable for the <span style="color: #66bbff">side panel</span>
 - **Navigation**: In fullscreen mode, quickly switch and navigate between cards by clicking items in the "Directory Side Panel" or "Card Mode" in search results

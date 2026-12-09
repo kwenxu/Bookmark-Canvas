@@ -2176,6 +2176,12 @@ const i18n = {
 <ul>
 <li><strong>空格 + 左键（按住）</strong>：拖动全局画布</li>
 </ul>
+<h3>画布元素快速移动</h3>
+<ul>
+<li><strong>Alt / Option + Shift + X</strong>：鼠标指向卡片或卡片组，标记待移动。</li>
+<li><strong>Alt / Option + Shift + V</strong>：鼠标指向画布空白处，确认移动到该位置。</li>
+<li>也可通过右键菜单标记、确认或取消；待移动状态关闭页面后保留。这两个快捷键固定，文本编辑时不会触发。</li>
+</ul>
 <h3>批量/选中操作（批量模式）</h3>
 <ul>
 <li><strong>Ctrl / Command + A</strong>：选中光标所在栏目中的全部书签/文件夹</li>
@@ -2196,7 +2202,7 @@ const i18n = {
 <li><strong>双指滑动</strong>：拖动画布</li>
 </ul>
 <hr>
-<p><em>快捷键可在左上角「管理」中自定义</em></p>`,
+<p><em>部分快捷键可在左上角「管理」中自定义</em></p>`,
         'en': `<h2>Keyboard Shortcuts</h2>
 <h3>Ctrl Key Operations</h3>
 <ul>
@@ -2207,6 +2213,12 @@ const i18n = {
 <h3>Space Key Operations</h3>
 <ul>
 <li><strong>Space + Left Click (hold)</strong>: Drag global canvas</li>
+</ul>
+<h3>Move Canvas Elements</h3>
+<ul>
+<li><strong>Alt / Option + Shift + X</strong>: Point at a card or card group to mark it for moving.</li>
+<li><strong>Alt / Option + Shift + V</strong>: Point at an empty canvas position to confirm the move.</li>
+<li>You can also mark, confirm, or cancel from the context menu. A pending move remains after closing the page. These shortcuts are fixed and do not run while editing text.</li>
 </ul>
 <h3>Batch / Selection Operations (Batch Mode)</h3>
 <ul>
@@ -2228,7 +2240,7 @@ const i18n = {
 <li><strong>Two-finger swipe</strong>: Drag canvas</li>
 </ul>
 <hr>
-<p><em>Shortcuts can be customized in the "Manage" button at top-left</em></p>`
+<p><em>Some shortcuts can be customized in the "Manage" button at top-left</em></p>`
     },
     canvasHelpPanelRelease: {
         'zh_CN': `<h2>画布基础</h2>
@@ -2244,6 +2256,7 @@ const i18n = {
 <li><strong>创建空白卡片</strong>：双击画布空白处</li>
 <li><strong>创建卡片组</strong>：框选多个元素后创建组，或右键画布空白处创建空组</li>
 <li><strong>画布元素</strong>：永久栏目及其副本、临时栏目、空白栏目、卡片组、连接线</li>
+<li><strong>快速移动</strong>：右键卡片或卡片组选择“移动剪切”，再在画布空白处右键确认移动；卡片组连同组内元素移动，连接线不作为移动对象。待移动状态关闭页面后保留。</li>
 </ul>
 <hr>
 <h3>连接线</h3>
@@ -2285,6 +2298,7 @@ const i18n = {
 <li><strong>Create blank card</strong>: Double-click on canvas blank area</li>
 <li><strong>Create card group</strong>: Drag-select multiple elements and create a group, or right-click a blank canvas area to create an empty group</li>
 <li><strong>Canvas elements</strong>: Permanent section and copies, temporary sections, blank cards, card groups, and connection lines</li>
+<li><strong>Move quickly</strong>: Right-click a card or card group and choose “Cut for move”, then right-click an empty canvas position to confirm. Groups move with their contents; lines cannot be moved this way. The pending move remains after closing the page.</li>
 </ul>
 <hr>
 <h3>Connection Lines</h3>
@@ -2374,6 +2388,9 @@ const i18n = {
     },
     canvasHelpPanelFeatures: {
         'zh_CN': `<h2>特色功能</h2>
+<h3>快速移动</h3>
+<p>右键卡片标记待移动，再在画布空白处确认；卡片组会连同组内元素一起移动，待移动状态关闭页面后保留。</p>
+<hr>
 <h3>全屏与跳转</h3>
 <ul>
 <li><strong>全屏模式</strong>：全屏放大当前栏目卡片，适用于<span style="color: #66bbff">侧边栏</span></li>
@@ -2424,6 +2441,9 @@ const i18n = {
 <li><font color="#fb464c"><strong>安全警示 (切记)</strong></font>：推送时同步机制会清理远端目录。请勿在同步目录下存放任何无关文件（如个人笔记、多媒体等），否则它们将被<strong>彻底删除</strong>！另外，画布中禁止接入任何外部文件节点（如视频、音频、图片、PDF 等）。</li>
 </ul>`,
         'en': `<h2>Features</h2>
+<h3>Move Quickly</h3>
+<p>Mark a card for moving from its context menu, then confirm at an empty canvas position. Groups move with their contents; a pending move remains after closing the page.</p>
+<hr>
 <h3>Fullscreen and Navigation</h3>
 <ul>
 <li><strong>Fullscreen mode</strong>: Expand current section card to fullscreen, suitable for the <span style="color: #66bbff">side panel</span></li>
@@ -2561,6 +2581,22 @@ const i18n = {
     canvasHelpSpaceTitle: {
         'zh_CN': '空格键操作',
         'en': 'Space Key Actions'
+    },
+    canvasHelpMoveTitle: {
+        'zh_CN': '画布元素快速移动',
+        'en': 'Move canvas elements'
+    },
+    canvasHelpMoveCut: {
+        'zh_CN': '鼠标指向卡片或卡片组，标记待移动',
+        'en': 'Point at a card or card group to mark it for moving'
+    },
+    canvasHelpMoveConfirm: {
+        'zh_CN': '鼠标指向画布空白处，确认移动到该位置',
+        'en': 'Point at an empty canvas position to confirm the move'
+    },
+    canvasHelpMoveDetails: {
+        'zh_CN': '也可通过右键菜单标记、确认或取消；关闭页面后待移动状态保留。支持永久栏目及副本、临时栏目、空白栏目和卡片组；卡片组连同组内元素移动，连接线不作为移动对象。快捷键固定，文本编辑时不会触发。',
+        'en': 'You can also mark, confirm, or cancel from the context menu. A pending move remains after closing the page. Permanent sections and copies, temporary sections, blank cards, and card groups are supported; groups move with their contents. Lines cannot be moved this way. These shortcuts are fixed and do not run while editing text.'
     },
     canvasHelpBatchOperationsTitle: {
         'zh_CN': '批量/选中操作（批量模式）',

@@ -19305,7 +19305,7 @@ function initKeyboardShortcuts() {
             return;
         }
 
-        if (!hasCommandModifier) return;
+        if (!hasCommandModifier || e.altKey || e.shiftKey) return;
 
         if (key === 'c' && hasCustomSelection) {
             e.preventDefault();
@@ -21033,6 +21033,11 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
     const canvasPosition = treeType === 'canvas' ? __resolveCanvasContextMenuPositionFromEvent(e) : null;
 
     if (treeType === 'canvas') {
+        if (window.CanvasMove && window.CanvasMove.pending()) {
+            menuItems.push({ action: 'move-here', label: lang === 'zh_CN' ? '确认移动到此处' : 'Move here', icon: 'paste' });
+            menuItems.push({ action: 'cancel-canvas-move', label: lang === 'zh_CN' ? '取消待移动' : 'Cancel pending move', icon: 'times' });
+            menuItems.push({ separator: true });
+        }
         menuItems.push({
             action: 'add-via-secondary-at-position',
             label: lang === 'zh_CN' ? '添加' : 'Add',
@@ -21116,6 +21121,7 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
 
     if (infoOverviewOwner) {
         menuItems.push({ separator: true });
+        menuItems.push({ action: 'canvas-move-cut-blank', label: lang === 'zh_CN' ? '移动当前栏目' : 'Move this section', icon: 'cut', sectionId, treeType });
         menuItems.push({
             action: 'info-overview-blank',
             label: lang === 'zh_CN' ? '信息大图' : 'Information view',
@@ -21202,7 +21208,16 @@ function showBlankAreaContextMenu(e, sectionId, treeType) {
 
             hideContextMenu();
 
-            if (action === 'info-overview-blank') {
+            if (action === 'move-here') {
+                if (canvasPosition) await window.CanvasMove.commit(canvasPosition.left, canvasPosition.top);
+            } else if (action === 'cancel-canvas-move') {
+                window.CanvasMove.cancel();
+            } else if (action === 'canvas-move-cut-blank') {
+                const copyId = infoOverviewOwner && infoOverviewOwner.dataset.permanentSectionCopyId;
+                window.CanvasMove.prepare(ttype === 'temporary'
+                    ? { type: 'temporary', sectionId: sid }
+                    : { type: copyId ? 'permanent-copy' : 'permanent', copyId, sectionElement: infoOverviewOwner });
+            } else if (action === 'info-overview-blank') {
                 if (window.CanvasModule && typeof window.CanvasModule.openInfoOverview === 'function') {
                     window.CanvasModule.openInfoOverview(infoOverviewOwner);
                 }
@@ -21836,6 +21851,9 @@ function showBookmarkTreeObjectContextMenu(e, target) {
         { action: 'locate', label: labels.locate, icon: 'crosshairs' },
         { separator: true }
     ];
+    if (['temporary', 'md-node', 'permanent', 'permanent-copy'].includes(type)) {
+        items.unshift({ action: 'canvas-move-cut', label: (currentLang || 'zh_CN') === 'zh_CN' ? '移动剪切' : 'Cut for move', icon: 'cut' });
+    }
     if (type === 'temporary') {
         const canvas = window.CanvasModule || {};
         const section = (canvas.temp && typeof canvas.temp.getSection === 'function')
@@ -21953,7 +21971,10 @@ function showBookmarkTreeObjectContextMenu(e, target) {
                 : (action === 'color' ? target.contextMenuColorPoint : (action === 'pin' ? target.contextMenuPinPoint : null));
             const anchorPoint = itemAnchorPoint || actionPoint || (target && target.contextMenuPoint ? target.contextMenuPoint : null);
             hideContextMenu();
-            try { await __handleBookmarkTreeObjectMenuAction(action, target, { anchorPoint }); } catch (error) {
+            try {
+                if (action === 'canvas-move-cut') window.CanvasMove.prepare(target);
+                else await __handleBookmarkTreeObjectMenuAction(action, target, { anchorPoint });
+            } catch (error) {
                 console.error('[右键菜单] 书签树对象操作失败:', error);
                 alert((currentLang || 'zh_CN') === 'zh_CN' ? `操作失败: ${error.message}` : `Action failed: ${error.message}`);
             }
